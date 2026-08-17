@@ -26,9 +26,34 @@ final class EscalationLedger
     /** Postgres unique_violation — the partial index rejecting a second open episode. */
     private const UNIQUE_VIOLATION = '23505';
 
+    /**
+     * Suffix of the partial unique index name, as it appears in the Postgres
+     * error text: ...violates unique constraint
+     * "vb_integration_health_escalations_one_open_episode".
+     */
+    private const ONE_OPEN_EPISODE_INDEX = '_one_open_episode';
+
+    /**
+     * A collision-free key for one integration identity.
+     *
+     * JSON, not `type|ref`: neither column is validated or enum-backed (both are
+     * copied straight off integration_runs), so a separator that can legally
+     * occur INSIDE a value is not injective — ('oauth|x', 'y') and ('oauth',
+     * 'x|y') would both key to `oauth|x|y`. The database keeps both rows (its
+     * index is on the two columns separately), so the collision surfaces in
+     * openEpisodes(), where keyBy() is last-write-wins: one open episode drops
+     * out of the collection, is never resolved, stays open forever, and thereby
+     * permanently blocks that identity from earning a task on its next re-break.
+     *
+     * json_encode escapes every byte that could act as a separator (a NUL comes
+     * back as the six characters backslash-u-0-0-0-0), so the result is
+     * injective AND safe to persist in a Postgres text column — which matters
+     * because this key is also the FeedEventRequested sourceId. A raw NUL
+     * separator would be injective too, but Postgres text cannot store it.
+     */
     public static function identityKey(string $integrationType, string $targetRef): string
     {
-        return $integrationType.'|'.$targetRef;
+        return json_encode([$integrationType, $targetRef], JSON_THROW_ON_ERROR);
     }
 
     /**
@@ -63,7 +88,15 @@ final class EscalationLedger
             ]));
         } catch (QueryException $e) {
             // An episode is already open for this identity: nothing to do.
-            if ($e->getCode() === self::UNIQUE_VIOLATION) {
+            //
+            // The index name is matched alongside the SQLSTATE on purpose. "Any
+            // unique violation on this table" is only equivalent to "an episode
+            // is already open" for as long as the partial index is the only
+            // realistic unique constraint on it; the day a second one is added,
+            // a bare SQLSTATE check would launder a real fault into
+            // "already escalated" and the sweep would silently stop escalating.
+            if ($e->getCode() === self::UNIQUE_VIOLATION
+                && str_contains($e->getMessage(), self::ONE_OPEN_EPISODE_INDEX)) {
                 return null;
             }
 
@@ -83,8 +116,19 @@ final class EscalationLedger
             ));
     }
 
+    /**
+     * Mark an episode recovered. Idempotent: the FIRST resolution wins.
+     *
+     * resolved_at is the record of when the integration actually recovered, so a
+     * second call (two sweeps racing, or a re-run of the same tick) must not
+     * overwrite it with a later "now" and lose the real recovery time.
+     */
     public function resolveEpisode(IntegrationHealthEscalation $episode): void
     {
+        if ($episode->resolved_at !== null) {
+            return;
+        }
+
         $episode->resolved_at = now();
         $episode->save();
     }

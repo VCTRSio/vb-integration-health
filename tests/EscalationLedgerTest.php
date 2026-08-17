@@ -85,7 +85,38 @@ it('indexes open episodes by identity key', function () {
 
     $open = $ledger->openEpisodes();
 
-    expect($open->keys()->all())->toBe(['oauth_token_refresh|conn-1']);
+    // The literal pins the on-the-wire format, not just "some key": this string
+    // is also the FeedEventRequested sourceId, so changing it is a contract
+    // change, and a Postgres text column has to be able to hold it (no NULs).
+    expect($open->keys()->all())->toBe(['["oauth_token_refresh","conn-1"]']);
+});
+
+it('produces distinct identity keys for pairs that a separator would collide', function () {
+    // ('oauth|x', 'y') and ('oauth', 'x|y') both flatten to `oauth|x|y` under a
+    // `|` join. Nothing validates either column — both are copied straight off
+    // integration_runs — so `|` is not structurally excluded from target_ref.
+    expect(EscalationLedger::identityKey('oauth|x', 'y'))
+        ->not->toBe(EscalationLedger::identityKey('oauth', 'x|y'));
+});
+
+it('keeps both colliding identities in openEpisodes', function () {
+    // The consequence of a non-injective key, and the reason it matters. The
+    // database keeps both rows either way (its index is on the two columns
+    // separately); it is keyBy() that silently drops one — and a dropped open
+    // episode is never resolved, so it blocks that identity from ever earning
+    // another task on a re-break.
+    $ledger = vbIntegrationHealthEscalationLedger();
+    $ledger->openEpisode('oauth|x', 'y', CarbonImmutable::now());
+    $ledger->openEpisode('oauth', 'x|y', CarbonImmutable::now());
+
+    $open = $ledger->openEpisodes();
+
+    $first = EscalationLedger::identityKey('oauth|x', 'y');
+    $second = EscalationLedger::identityKey('oauth', 'x|y');
+
+    expect($open)->toHaveCount(2)
+        ->and($open->get($first)?->target_ref)->toBe('y')
+        ->and($open->get($second)?->target_ref)->toBe('x|y');
 });
 
 it('treats an empty target_ref as a valid identity', function () {
@@ -106,23 +137,83 @@ it('reports a duplicate open episode as SQLSTATE 23505', function () {
     // still catch it, but only as an inscrutable insert failure; this names it.
     //
     // The raw create is deliberately NOT routed through openEpisode(), which
-    // swallows exactly this exception. It is also asserted LAST: an uncaught
-    // constraint violation aborts the surrounding test transaction, so no query
-    // may follow it (25P02).
+    // swallows exactly this exception — but it IS wrapped in a transaction of
+    // its own. Postgres aborts the whole transaction on a constraint violation,
+    // so a bare create here would leave the enclosing DatabaseTransactions
+    // transaction poisoned and any later query in this test would die with
+    // 25P02. The savepoint confines it; the count assertion below both proves
+    // that and keeps the file safe for the next assertion someone appends.
     $ledger = vbIntegrationHealthEscalationLedger();
     $ledger->openEpisode('oauth_token_refresh', 'conn-1', CarbonImmutable::now());
 
     $code = null;
+    $message = '';
 
     try {
-        IntegrationHealthEscalation::create([
-            'integration_type' => 'oauth_token_refresh',
-            'target_ref' => 'conn-1',
-            'episode_started_at' => now(),
-        ]);
+        IntegrationHealthEscalation::query()->getConnection()->transaction(
+            fn () => IntegrationHealthEscalation::create([
+                'integration_type' => 'oauth_token_refresh',
+                'target_ref' => 'conn-1',
+                'episode_started_at' => now(),
+            ])
+        );
     } catch (QueryException $e) {
         $code = $e->getCode();
+        $message = $e->getMessage();
     }
 
-    expect($code)->toBe('23505');
+    // The index NAME is pinned too: openEpisode() matches it alongside the
+    // SQLSTATE so a future second unique constraint on this table cannot be
+    // laundered into "already escalated". If Postgres ever stopped naming the
+    // violated constraint, that matcher would stop matching and escalation
+    // would start throwing — this assertion is what would say why.
+    expect($code)->toBe('23505')
+        ->and($message)->toContain('_one_open_episode')
+        ->and(IntegrationHealthEscalation::count())->toBe(1);
+});
+
+it('re-throws a query exception that is not the one-open-episode violation', function () {
+    // The stated safety property of openEpisode()'s catch: it swallows ONLY the
+    // partial index's violation. integration_type is varchar(255), so an
+    // over-long value raises SQLSTATE 22001 — a real fault, which must surface
+    // rather than be reported as "an episode is already open" (which would make
+    // the sweep silently stop escalating for that identity, forever).
+    $ledger = vbIntegrationHealthEscalationLedger();
+
+    $caught = null;
+
+    try {
+        $ledger->openEpisode(str_repeat('x', 300), 'conn-1', CarbonImmutable::now());
+    } catch (QueryException $e) {
+        $caught = $e;
+    }
+
+    // The count runs AFTER the propagated exception on purpose: openEpisode()
+    // must confine a re-thrown failure to its savepoint just as carefully as a
+    // swallowed one, or the caller's transaction is poisoned on the way out.
+    expect($caught)->toBeInstanceOf(QueryException::class)
+        ->and($caught->getCode())->not->toBe('23505')
+        ->and(IntegrationHealthEscalation::count())->toBe(0);
+});
+
+it('keeps the original resolved_at when an episode is resolved twice', function () {
+    // resolved_at records when the integration actually recovered. A second
+    // sweep (or a re-run tick) calling resolveEpisode() again must not overwrite
+    // it with a later "now" and lose that.
+    //
+    // The episode is set up as resolved an hour ago rather than by calling
+    // resolveEpisode() twice in a row: both calls would stamp the same wall
+    // clock second, and a datetime column cannot tell them apart, so an
+    // overwrite would pass unnoticed. An hour's gap makes it visible.
+    $ledger = vbIntegrationHealthEscalationLedger();
+    $episode = $ledger->openEpisode('oauth_token_refresh', 'conn-1', CarbonImmutable::now()->subDay());
+    $episode->resolved_at = CarbonImmutable::now()->subHour();
+    $episode->save();
+
+    $recoveredAt = $episode->resolved_at;
+
+    $ledger->resolveEpisode($episode);
+
+    expect($episode->resolved_at->equalTo($recoveredAt))->toBeTrue()
+        ->and($episode->fresh()->resolved_at->equalTo($recoveredAt))->toBeTrue();
 });
