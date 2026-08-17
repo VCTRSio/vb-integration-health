@@ -19,7 +19,7 @@ return new class extends Migration
                 $table->string('tenant_type');
                 $table->uuid('tenant_id')->index();
                 $table->string('integration_type')->index();
-                $table->string('target_ref')->index();
+                $table->string('target_ref')->default('')->index();
                 $table->dateTime('episode_started_at');
                 $table->dateTime('escalated_at')->nullable();
                 $table->dateTime('resolved_at')->nullable()->index();
@@ -65,11 +65,31 @@ return new class extends Migration
               END IF;
             END \$\$;
         SQL);
+
+        // Explicit ownership. Guardrail: an extracted plugin's table must be owned by
+        // postgres so FORCE RLS cannot be bypassed by a table owner other than the
+        // superuser the platform expects. Idempotent.
+        DB::unprepared("ALTER TABLE public.{$t} OWNER TO postgres;");
+
+        // THE idempotency mechanism for escalation. At most one OPEN episode per
+        // (tenant, integration identity) — this is what lets the sweep run every 15
+        // minutes and escalate exactly once per silence episode.
+        //
+        // target_ref is NOT NULL DEFAULT '' precisely so this index bites: Postgres
+        // treats NULLs as distinct in a unique index, so a nullable target_ref would
+        // silently permit unlimited duplicate open episodes for every identity that
+        // has no target ref.
+        DB::unprepared(
+            "CREATE UNIQUE INDEX IF NOT EXISTS {$t}_one_open_episode
+             ON public.{$t} (tenant_type, tenant_id, integration_type, target_ref)
+             WHERE resolved_at IS NULL;"
+        );
     }
 
     public function down(): void
     {
         $t = 'vb_integration_health_escalations';
+        DB::unprepared("DROP INDEX IF EXISTS {$t}_one_open_episode;");
         DB::unprepared("ALTER TABLE public.{$t} NO FORCE ROW LEVEL SECURITY;");
         DB::unprepared("DROP POLICY IF EXISTS {$t}_tenant_isolation ON public.{$t};");
         Schema::dropIfExists('vb_integration_health_escalations');

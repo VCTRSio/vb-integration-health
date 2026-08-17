@@ -31,6 +31,7 @@ declare(strict_types=1);
 
 use App\Plugins\ArtifactSigning;
 use App\Plugins\PluginInstaller;
+use App\Plugins\PluginLifecycle;
 use App\Plugins\PluginManager;
 use App\Plugins\PluginMigrator;
 use App\Support\TenantContext;
@@ -179,6 +180,14 @@ if (! function_exists('pluginInstallSignedAndBoot')) {
         $mgr = app(PluginManager::class);
         $mgr->refresh();
         app(PluginMigrator::class)->migrate('vb-integration-health');
+
+        // This is a MARKETPLACE plugin, so manifest.enabledByDefault is false and
+        // PluginInstaller creates the tenant's install row deactivated. PluginManager
+        // only collects widgets/nav from plugins enabled for the acting tenant, so
+        // without this the plugin is installed but its widgets 404. Enabling here
+        // makes the helper deliver what its name promises: a live plugin.
+        app(PluginLifecycle::class)->enable('vb-integration-health');
+
         $mgr->bootProviders();
     }
 }

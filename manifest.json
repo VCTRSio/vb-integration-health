@@ -110,9 +110,9 @@
         "type": "select",
         "default": "normal",
         "options": [
-          "low",
-          "normal",
-          "high"
+          { "value": "low", "label": "Low" },
+          { "value": "normal", "label": "Normal" },
+          { "value": "high", "label": "High" }
         ]
       }
     ],

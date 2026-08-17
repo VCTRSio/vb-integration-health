@@ -26,7 +26,7 @@
 # Env overrides:
 #   MAIN   app repo (has the running docker compose stack)   default: ../../vctrbase-php
 #   WT     throwaway app worktree to mount                    default: ../../vctrbase-php-vb-integration-health-test
-#   KEYDIR dir holding vctrs.privkey.b64 / vctrs.pubkey.b64
+#   KEYDIR dir holding angusfox.privkey.b64 / angusfox.pubkey.b64
 #   DB     private test database name                         default: vctrs_test_vb_integration_health
 set -euo pipefail
 
@@ -41,13 +41,15 @@ TARGET="${1:-tests/Feature/Plugins/VbIntegrationHealth}"
 shift || true
 EXTRA_ARGS="$*"
 
-PRIV="$(cat "$KEYDIR/vctrs.privkey.b64")"
-PUB="$(cat "$KEYDIR/vctrs.pubkey.b64")"
+PRIV="$(cat "$KEYDIR/angusfox.privkey.b64")"
+PUB="$(cat "$KEYDIR/angusfox.pubkey.b64")"
 
-# ── Create the throwaway worktree if missing (checked out at the app's HEAD) ─────
+# ── Create the throwaway worktree if missing (pinned, NOT floating HEAD) ────────
+# Pinned to f7ad1f7 so a core commit landing mid-development cannot change what
+# this plugin's suite runs against. Bump deliberately, never implicitly.
 if [ ! -d "$WT" ]; then
   echo ">> creating throwaway worktree $WT"
-  git -C "$MAIN" worktree add -f --detach "$WT" HEAD >/dev/null 2>&1
+  git -C "$MAIN" worktree add -f --detach "$WT" f7ad1f7 >/dev/null 2>&1
 fi
 WT="$(cd "$WT" && pwd)"
 
@@ -87,4 +89,5 @@ docker compose run --rm -T \
   app sh -c "rm -rf database/schema 2>/dev/null || true; \
              touch .env; \
              php artisan migrate --force --no-interaction >/dev/null 2>&1 || true; \
+             php artisan migrate --force --no-interaction --realpath --path=/plugin-src/database/migrations; \
              php -d memory_limit=1024M ./vendor/bin/pest $TARGET $EXTRA_ARGS"
