@@ -729,7 +729,9 @@ error_message and stats."
 - Consumes: `IntegrationHealthEscalation` (Task 1).
 - Produces: `EscalationLedger` with methods:
   - `openEpisode(string $integrationType, string $targetRef, CarbonImmutable $episodeStartedAt): ?IntegrationHealthEscalation` — returns the newly created episode, or `null` if one was already open (already escalated).
-  - `openEpisodes(): Collection` — all currently open episodes for the tenant, keyed by `"{$integrationType}|{$targetRef}"`.
+  - `openEpisodes(): Collection` — all currently open episodes for the tenant, keyed by `EscalationLedger::identityKey()`.
+
+**AMENDED 2026-08-17 (owner-decided).** `identityKey()` returns `json_encode([$integrationType, $targetRef])`, e.g. `["oauth_token_refresh","conn-1"]` — NOT the `"{type}|{ref}"` join this plan originally specified. A `|` join is not injective (`('oauth|x','y')` and `('oauth','x|y')` collide), and since `openEpisodes()` keys a collection by it, a collision silently drops one open episode — which then never resolves and permanently blocks that identity from re-escalating. Always CALL `EscalationLedger::identityKey()`; never hand-roll the join.
   - `resolveEpisode(IntegrationHealthEscalation $episode): void` — marks it resolved.
   - `public static function identityKey(string $integrationType, string $targetRef): string`.
 
@@ -1889,6 +1891,6 @@ Do NOT merge, push, tag, publish, or submit to the marketplace. Report completio
 
 **Spec coverage:** Read model → Task 2. Six states incl. display-only Stuck → Task 2. Ledger + FORCE-RLS + partial unique index + `target_ref` default → Task 1. Sweep, once-per-episode, re-fire on re-break, disarm-is-not-recovery → Task 4. `TaskRequested` + `FeedEventRequested` on silence and recovery → Task 4. Privacy (no `error_message`/`stats`) → enforced structurally in Task 2, asserted in Tasks 2, 4, 5. HTTP board + summary → Task 5. Widget → Task 5. UI labels, copyable ref, empty state, coverage footer → Task 6. Harness pinning + committed pre-migrate → Task 1. Deploy caveat → Task 7. Core firewall → every task.
 
-**Type consistency:** `HealthState`, `IntegrationHealthRow` (property names match `toArray()` keys and the UI's field reads), `IntegrationHealthReader::rows()`, `EscalationLedger::{openEpisode,openEpisodes,resolveEpisode,identityKey}` are defined in Tasks 2-3 and consumed with identical signatures in Tasks 4-6. The identity key format `"{type}|{ref}"` is used consistently by the ledger, the sweep's row lookup, and the feed event's `sourceId`.
+**Type consistency:** `HealthState`, `IntegrationHealthRow` (property names match `toArray()` keys and the UI's field reads), `IntegrationHealthReader::rows()`, `EscalationLedger::{openEpisode,openEpisodes,resolveEpisode,identityKey}` are defined in Tasks 2-3 and consumed with identical signatures in Tasks 4-6. The identity key is produced by `EscalationLedger::identityKey()` — amended to `json_encode([$type, $ref])`, see Task 3 — and used consistently by the ledger, the sweep's row lookup, and the feed event's `sourceId`. Callers must invoke it rather than reproducing the format.
 
 **Known deviation from the design doc:** the design named `escalationDepartment`/`escalationPriority` as settings; the plan wires both into `TaskRequested` (`department`, `priority`) and leaves `assignedTo` null, since no sanctioned seam resolves a department to an assignee. Assignment is the tasks plugin's job.
