@@ -39,7 +39,13 @@ DB="${DB:-vctrs_test_vb_integration_health}"
 # The core commit this plugin's suite is pinned to. Bump deliberately, never
 # implicitly — and see the enforcement block below: this value is CHECKED on
 # every run, not only when the worktree is first created.
-CORE_PIN="${CORE_PIN:-f7ad1f7}"
+#
+# 63ace1b is the merge that landed IntegrationRunRecorder::latestPerIdentity(),
+# the full-roster read seam this plugin's board reads through. Merged to core
+# master, but NOT deployed — rc3 is live and this seam is post-rc4. Pinning here
+# lets the suite verify the integration locally; shipping the board to production
+# still waits on the owner deploying rc4.
+CORE_PIN="${CORE_PIN:-63ace1b}"
 
 # Optional args: $1 = test path/dir (relative to worktree root), $2… = extra pest flags.
 TARGET="${1:-tests/Feature/Plugins/VbIntegrationHealth}"

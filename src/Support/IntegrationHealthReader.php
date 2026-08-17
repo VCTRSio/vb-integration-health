@@ -4,22 +4,26 @@ declare(strict_types=1);
 
 namespace Vctrs\Plugins\VbIntegrationHealth\Support;
 
-use App\Models\IntegrationRun;
+use App\Support\Integration\IntegrationRunRecorder;
 use App\Support\Integration\IntegrationRunStatus;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\DB;
 
 /**
  * The full-roster read model behind the health board.
  *
  * Core's IntegrationRunRecorder::overdue() returns ONLY the broken rows, so it
  * cannot render a board — there are no healthy rows and no "last succeeded 4
- * minutes ago". This reader answers the wider question with the same shape of
- * query and the same fencing: the scan runs through the tenant-scoped Eloquent
- * builder, so BelongsToTenant's TenantScope fences it to the current tenant
- * (and Postgres RLS fences it again at runtime — the scope is the ONLY fence in
- * the superuser test harness).
+ * minutes ago". Core's latestPerIdentity() answers that wider question: the
+ * latest run per (integration_type, target_ref), with no cadence or status
+ * filter, fenced to the current tenant by BelongsToTenant's TenantScope (and by
+ * Postgres RLS at runtime — the scope is the ONLY fence in the superuser test
+ * harness). Both methods narrow the same shared query inside core, so they
+ * cannot drift about what "the latest run" means.
+ *
+ * This class owns only the derivation: raw runs in, health states out. It reads
+ * core through the seam and never touches App\Models directly — importing a core
+ * Eloquent model would bypass the seam and trips tools/plugin-lint.php.
  *
  * A test pins this reader's Overdue set to core's overdue() so the two can never
  * silently diverge.
@@ -34,38 +38,44 @@ final class IntegrationHealthReader
     /** @return Collection<int, IntegrationHealthRow> */
     public function rows(): Collection
     {
-        // DISTINCT ON keeps the newest run per identity — the same technique core
-        // uses in overdue(), so the two agree on what "the latest run" means.
-        $latestPerIdentity = IntegrationRun::query()
-            ->selectRaw('DISTINCT ON (integration_type, target_ref) *')
-            ->orderBy('integration_type')
-            ->orderBy('target_ref')
-            ->orderByDesc('started_at');
-
-        return DB::query()
-            ->fromSub($latestPerIdentity, 'latest')
-            ->get()
-            ->map(fn ($row) => $this->toRow($row))
+        // The seam's return order is explicitly NOT contractual — it falls out of
+        // the subquery's DISTINCT ON sort — so this sort is load-bearing, not
+        // redundant with anything core promises.
+        return app(IntegrationRunRecorder::class)->latestPerIdentity()
+            ->map(fn (object $run) => $this->toRow($run))
             ->sortBy([['integrationType', 'asc'], ['targetRef', 'asc']])
             ->values();
     }
 
-    private function toRow(object $row): IntegrationHealthRow
+    /**
+     * Map one core run onto a board row.
+     *
+     * @param  object  $run  An \App\Models\IntegrationRun from the seam. Typed as
+     *                       `object` deliberately: naming the model in a `use` would
+     *                       bypass the seam boundary that tools/plugin-lint.php
+     *                       enforces. These are HYDRATED models, so the casts core
+     *                       declares are already applied — `status` arrives as an
+     *                       IntegrationRunStatus enum and the timestamps as Carbon
+     *                       instances, NOT as strings.
+     */
+    private function toRow(object $run): IntegrationHealthRow
     {
-        $startedAt = $row->started_at !== null ? CarbonImmutable::parse($row->started_at) : null;
-        $finishedAt = $row->finished_at !== null ? CarbonImmutable::parse($row->finished_at) : null;
-        $expectedNextAt = $row->expected_next_at !== null ? CarbonImmutable::parse($row->expected_next_at) : null;
-        $status = IntegrationRunStatus::from((string) $row->status);
+        $startedAt = $run->started_at?->toImmutable();
+        $finishedAt = $run->finished_at?->toImmutable();
+        $expectedNextAt = $run->expected_next_at?->toImmutable();
+        $status = $run->status;
 
         $overdueSeconds = $expectedNextAt !== null && $expectedNextAt->isPast()
             ? now()->getTimestamp() - $expectedNextAt->getTimestamp()
             : null;
 
         return new IntegrationHealthRow(
-            integrationType: (string) $row->integration_type,
+            integrationType: $run->integration_type,
             // NULL collapses to '' so an identity has one stable key everywhere —
-            // the board, the ledger, and the partial unique index all agree.
-            targetRef: (string) ($row->target_ref ?? ''),
+            // the board, the ledger, and the partial unique index all agree. The
+            // seam confirms a NULL target_ref forms its own stable identity, so
+            // cadence-less integrations are not silently merged or dropped.
+            targetRef: $run->target_ref ?? '',
             state: $this->deriveState($status, $startedAt, $expectedNextAt),
             lastStatus: $status->value,
             startedAt: $startedAt,
