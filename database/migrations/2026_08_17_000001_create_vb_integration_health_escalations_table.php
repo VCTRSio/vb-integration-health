@@ -27,25 +27,29 @@ return new class extends Migration
             });
         }
 
-        $this->applyRls();
+        $this->applyRlsAndInvariants();
     }
 
     /**
-     * Reproduce the platform's fail-closed tenant RLS. The predicate is copied
-     * byte-for-byte from core's enforce_real_rls sweep.
+     * Assert every guarantee this table must carry that Schema::create alone does
+     * not deliver on an upgrade path: fail-closed tenant RLS, postgres ownership,
+     * the target_ref default, and the one-open-episode idempotency index.
      *
-     * This is NOT optional boilerplate. VCTRbase runs Postgres RLS fail-closed:
-     * the host grants app_user full DML on every table it finds, so a tenant
-     * table carrying tenant_type/tenant_id but no ENABLE + policy + FORCE lets
-     * one tenant read another tenant's rows. Core's enforce_real_rls sweep never
-     * travels with an extracted plugin, so a clean external install is never
-     * swept — the migration has to carry the policy itself.
+     * The RLS half is NOT optional boilerplate. VCTRbase runs Postgres RLS
+     * fail-closed: the host grants app_user full DML on every table it finds, so a
+     * tenant table carrying tenant_type/tenant_id but no ENABLE + policy + FORCE
+     * lets one tenant read another tenant's rows. Core's enforce_real_rls sweep
+     * never travels with an extracted plugin, so a clean external install is never
+     * swept — the migration has to carry the policy itself. The predicate below is
+     * copied byte-for-byte from that sweep.
      *
-     * Applied UNCONDITIONALLY (not behind the hasTable guard) so it lands on
-     * every substrate — a host that already owns the table still gets FORCE RLS
-     * reasserted.
+     * Every statement here runs UNCONDITIONALLY (not behind the hasTable guard) and
+     * every statement is idempotent, so this block is self-sufficient on ANY
+     * substrate: a fresh create, and equally a host that already owns the table
+     * from a pre-fix migration — which is why the target_ref default is (re)set
+     * here and not only in Schema::create.
      */
-    private function applyRls(): void
+    private function applyRlsAndInvariants(): void
     {
         $t = 'vb_integration_health_escalations';
         $predicate = <<<'SQL'
@@ -70,6 +74,15 @@ return new class extends Migration
         // postgres so FORCE RLS cannot be bypassed by a table owner other than the
         // superuser the platform expects. Idempotent.
         DB::unprepared("ALTER TABLE public.{$t} OWNER TO postgres;");
+
+        // The target_ref default, reasserted. Schema::create sits behind the
+        // hasTable guard, so on a host that already owns the table from a pre-fix
+        // migration the column may carry NO default at all — and then the unique
+        // index below would be created over a column that an insert omitting
+        // target_ref cannot even populate (23502 not-null violation). Setting the
+        // default here keeps this unconditional block genuinely self-sufficient.
+        // Idempotent: SET DEFAULT is a no-op when the default already matches.
+        DB::unprepared("ALTER TABLE public.{$t} ALTER COLUMN target_ref SET DEFAULT '';");
 
         // THE idempotency mechanism for escalation. At most one OPEN episode per
         // (tenant, integration identity) — this is what lets the sweep run every 15

@@ -36,6 +36,11 @@ WT="${WT:-$PLUGIN/../../vctrbase-php-vb-integration-health-test}"
 KEYDIR="${KEYDIR:-$(cd "$PLUGIN/../../.plugin-signing-keys" && pwd)}"
 DB="${DB:-vctrs_test_vb_integration_health}"
 
+# The core commit this plugin's suite is pinned to. Bump deliberately, never
+# implicitly — and see the enforcement block below: this value is CHECKED on
+# every run, not only when the worktree is first created.
+CORE_PIN="${CORE_PIN:-f7ad1f7}"
+
 # Optional args: $1 = test path/dir (relative to worktree root), $2… = extra pest flags.
 TARGET="${1:-tests/Feature/Plugins/VbIntegrationHealth}"
 shift || true
@@ -45,15 +50,45 @@ PRIV="$(cat "$KEYDIR/angusfox.privkey.b64")"
 PUB="$(cat "$KEYDIR/angusfox.pubkey.b64")"
 
 # ── Create the throwaway worktree if missing (pinned, NOT floating HEAD) ────────
-# Pinned to f7ad1f7 so a core commit landing mid-development cannot change what
-# this plugin's suite runs against. Bump deliberately, never implicitly.
+# Pinned to $CORE_PIN so a core commit landing mid-development cannot change what
+# this plugin's suite runs against.
 if [ ! -d "$WT" ]; then
-  echo ">> creating throwaway worktree $WT"
-  git -C "$MAIN" worktree add -f --detach "$WT" f7ad1f7 >/dev/null 2>&1
+  echo ">> creating throwaway worktree $WT at $CORE_PIN"
+  git -C "$MAIN" worktree add -f --detach "$WT" "$CORE_PIN" >/dev/null
 fi
 WT="$(cd "$WT" && pwd)"
 
 DEST="$WT/tests/Feature/Plugins/VbIntegrationHealth"
+
+# ── ENFORCE the pin on EVERY run ───────────────────────────────────────────────
+# The block above only fires the first time. Without this check a worktree that
+# already exists at some other commit is used silently and the pin is decorative
+# — core master has already moved past $CORE_PIN, so this drift is live, not
+# theoretical. Verify, re-point, and re-verify; a mismatch must never pass.
+PIN_SHA="$(git -C "$MAIN" rev-parse "${CORE_PIN}^{commit}" 2>/dev/null)" || {
+  echo "!! FATAL: CORE_PIN '$CORE_PIN' does not resolve to a commit in $MAIN." >&2
+  exit 1
+}
+WT_SHA="$(git -C "$WT" rev-parse HEAD)"
+
+if [ "$WT_SHA" != "$PIN_SHA" ]; then
+  echo ">> worktree is at ${WT_SHA:0:7}, pin is ${PIN_SHA:0:7} — re-pointing"
+  # The plugin tests/ sync lives at an UNTRACKED path that core does not carry,
+  # so a forced detached checkout cannot fight it; it is wiped and re-synced
+  # below regardless. --force also discards the in-tree-plugin removal made by
+  # a previous run (see below), which this script redoes every time anyway.
+  rm -rf "$DEST"
+  git -C "$WT" checkout --detach --force "$CORE_PIN" >/dev/null 2>&1 || true
+
+  WT_SHA="$(git -C "$WT" rev-parse HEAD)"
+  if [ "$WT_SHA" != "$PIN_SHA" ]; then
+    echo "!! FATAL: worktree $WT is at $WT_SHA but the pin $CORE_PIN is $PIN_SHA." >&2
+    echo "!! Refusing to run the suite against an unpinned core tree." >&2
+    echo "!! Fix it manually:  git -C $WT checkout --detach $CORE_PIN" >&2
+    exit 1
+  fi
+fi
+echo ">> core worktree pinned at ${PIN_SHA:0:7} (verified)"
 
 echo ">> syncing plugin tests → $DEST"
 rm -rf "$DEST"
@@ -89,5 +124,5 @@ docker compose run --rm -T \
   app sh -c "rm -rf database/schema 2>/dev/null || true; \
              touch .env; \
              php artisan migrate --force --no-interaction >/dev/null 2>&1 || true; \
-             php artisan migrate --force --no-interaction --realpath --path=/plugin-src/database/migrations; \
+             php artisan migrate --force --no-interaction --realpath --path=/plugin-src/database/migrations && \
              php -d memory_limit=1024M ./vendor/bin/pest $TARGET $EXTRA_ARGS"

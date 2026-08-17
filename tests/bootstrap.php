@@ -186,7 +186,23 @@ if (! function_exists('pluginInstallSignedAndBoot')) {
         // only collects widgets/nav from plugins enabled for the acting tenant, so
         // without this the plugin is installed but its widgets 404. Enabling here
         // makes the helper deliver what its name promises: a live plugin.
-        app(PluginLifecycle::class)->enable('vb-integration-health');
+        //
+        // enable() returns ?PluginInstall and returns NULL — without throwing — when
+        // no PluginInstall row with status=installed exists for the acting tenant.
+        // Discarding it would let boot continue with the plugin still deactivated,
+        // turning every later widget/nav/route assertion into a bare 404 with no
+        // trace back to the real cause. Fail here instead, loudly.
+        $enabled = app(PluginLifecycle::class)->enable('vb-integration-health');
+
+        if ($enabled === null) {
+            throw new RuntimeException(
+                "PluginLifecycle::enable('vb-integration-health') returned null: no PluginInstall "
+                .'row with status=installed exists for the acting tenant. The install likely failed '
+                .'or was recorded against a different tenant than the bound TenantContext '
+                .'(tenant_id='.$ctx->activeTenantId().', tenant_type='.$ctx->activeTenantType().'). The plugin is NOT '
+                .'enabled, so its widgets, nav entries and routes would 404.'
+            );
+        }
 
         $mgr->bootProviders();
     }
