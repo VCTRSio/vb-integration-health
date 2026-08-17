@@ -141,11 +141,32 @@ open item this pause exists to close.
   `healthy` with `overdueSeconds ≈ 300`). Per the plan; decide at the board task whether the
   UI should suppress it.
 
+## Where the core work happens
+
+In a **worktree**, not the main checkout: `/home/carmelo/Work/VCTRS/vctrbase-php-core-seam`
+on branch `feat/integration-run-latest-per-identity`, branched from `144ec92`.
+
+Two reasons this matters to whoever resumes here:
+
+- Core `master` is shared and demonstrably active (an unrelated session committed to it
+  mid-build). Isolating the seam work keeps this plugin's firewall proof —
+  `git -C vctrbase-php status --porcelain` empty — meaningful.
+- Worktrees share the object database, so the seam commit is reachable from the main
+  checkout. This harness can pin straight to it with `CORE_PIN=<sha> bash scripts/test-in-app.sh`
+  and verify the integration **before** anything merges to master or deploys.
+
+Note that `docker-compose.yml`'s `app` service mounts `".:/var/www/html"` — the MAIN
+checkout — so testing a worktree's code requires overriding that mount
+(`-v "$WT:/var/www/html" -v "$MAIN/vendor:/var/www/html/vendor"`), exactly as this plugin's
+own `scripts/test-in-app.sh` does.
+
 ## To resume
 
-1. Land the core seam in its own gated round; deploy it.
-2. Hand back a brief naming the released core commit/tag carrying `latestPerIdentity()`.
-3. Update `CORE_PIN` in `scripts/test-in-app.sh` to that commit.
+1. Land the core seam in its own gated round.
+2. Hand back a brief naming the core commit SHA carrying `latestPerIdentity()`.
+3. Set `CORE_PIN` in `scripts/test-in-app.sh` to that commit — it can be a worktree-branch
+   commit; it does NOT need to be merged to master or deployed to verify the integration
+   locally. (A real deploy is still required before the board can ship to production.)
 4. Rework `IntegrationHealthReader` onto the seam; confirm `php tools/plugin-lint.php` is clean.
 5. Resume the plan at Task 3 (`docs/superpowers/plans/2026-08-17-vb-integration-health.md`),
    via `superpowers:subagent-driven-development`, Opus implementer and Opus reviewer.
