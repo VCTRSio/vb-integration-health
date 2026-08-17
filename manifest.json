@@ -1,0 +1,129 @@
+{
+  "id": "vb-integration-health",
+  "slug": "vb-integration-health",
+  "name": "Integration Health",
+  "version": "0.1.0",
+  "description": "Shows whether your vendor data feeds are still running. Every integration that reports in gets a row: when it last ran, whether it succeeded, and when it is next due. A feed that goes quiet past its schedule is flagged and raises a task, so silent breakage surfaces here instead of in a support ticket weeks later. Only integrations that have reported at least once and declared a schedule can be monitored.",
+  "author": "Carmelo Santana",
+  "visibility": "marketplace",
+  "status": "draft",
+  "enabledByDefault": false,
+  "engines": {
+    "vctrbase": "^1.0.0"
+  },
+  "provider": "Vctrs\\Plugins\\VbIntegrationHealth\\VbIntegrationHealthServiceProvider",
+  "uiMode": "module",
+  "ui": {
+    "entry": "dist/entry.js",
+    "nav": [
+      {
+        "key": "vb-integration-health",
+        "label": "Integration Health",
+        "path": "/dashboard/plugins/vb-integration-health/view"
+      }
+    ],
+    "routes": [
+      {
+        "route": "/dashboard/plugins/vb-integration-health/view",
+        "title": "Integration Health"
+      }
+    ]
+  },
+  "permissions": [
+    "vb-integration-health.board.read.rooftop",
+    "vb-integration-health.escalations.manage.rooftop"
+  ],
+  "permissionGrants": {
+    "vb-integration-health.board.read.rooftop": [
+      "agency_owner",
+      "agency_admin",
+      "group_owner",
+      "group_admin",
+      "rooftop_owner",
+      "rooftop_admin",
+      "department_manager",
+      "read_only_auditor"
+    ],
+    "vb-integration-health.escalations.manage.rooftop": [
+      "agency_owner",
+      "agency_admin",
+      "group_owner",
+      "group_admin",
+      "rooftop_owner",
+      "rooftop_admin"
+    ]
+  },
+  "nav": [
+    {
+      "key": "vb-integration-health",
+      "label": "Integration Health",
+      "href": "/dashboard/plugins/vb-integration-health/view",
+      "icon": "shieldAlert"
+    }
+  ],
+  "widgets": [
+    {
+      "key": "vb-integration-health.needsAttention",
+      "title": "Integrations needing attention",
+      "permission": "vb-integration-health.board.read.rooftop"
+    }
+  ],
+  "settings": {
+    "permission": "vb-integration-health.escalations.manage.rooftop",
+    "admin": [
+      {
+        "key": "graceSeconds",
+        "label": "Grace period before an integration counts as overdue (seconds)",
+        "group": "Detection",
+        "type": "number",
+        "default": 600,
+        "min": 0,
+        "max": 86400
+      },
+      {
+        "key": "stuckAfterHours",
+        "label": "Flag a run still in progress after this many hours as stuck",
+        "group": "Detection",
+        "type": "number",
+        "default": 6,
+        "min": 1,
+        "max": 168
+      },
+      {
+        "key": "escalationEnabled",
+        "label": "Raise a task when an integration goes silent",
+        "group": "Escalation",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "escalationDepartment",
+        "label": "Department to assign silent-integration tasks to",
+        "group": "Escalation",
+        "type": "string",
+        "default": null
+      },
+      {
+        "key": "escalationPriority",
+        "label": "Priority for silent-integration tasks",
+        "group": "Escalation",
+        "type": "select",
+        "default": "normal",
+        "options": [
+          "low",
+          "normal",
+          "high"
+        ]
+      }
+    ],
+    "userPreferences": []
+  },
+  "jobs": [
+    {
+      "key": "vb-integration-health/sweep-integration-health",
+      "schedule": "5,20,35,50 * * * *",
+      "description": "Open an escalation episode for each newly-overdue integration (task + feed event), and close episodes whose integration has since reported a newer run. Offset from core's integrations:health-sweep so the two do not contend."
+    }
+  ],
+  "distribution": "extracted"
+}
