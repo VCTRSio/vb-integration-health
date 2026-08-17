@@ -65,7 +65,14 @@ final class IntegrationHealthReader
         $expectedNextAt = $run->expected_next_at?->toImmutable();
         $status = $run->status;
 
-        $overdueSeconds = $expectedNextAt !== null && $expectedNextAt->isPast()
+        $state = $this->deriveState($status, $startedAt, $expectedNextAt);
+
+        // ONLY an Overdue row carries a duration. Inside the grace window a row is
+        // deliberately not overdue, so a payload reading state=healthy alongside
+        // "overdue by 5m" would contradict itself — and the board, the widget, and
+        // every future consumer would each have to remember to suppress it.
+        // Withholding it here keeps the one serialization boundary self-consistent.
+        $overdueSeconds = $state === HealthState::Overdue && $expectedNextAt !== null
             ? now()->getTimestamp() - $expectedNextAt->getTimestamp()
             : null;
 
@@ -76,7 +83,7 @@ final class IntegrationHealthReader
             // seam confirms a NULL target_ref forms its own stable identity, so
             // cadence-less integrations are not silently merged or dropped.
             targetRef: $run->target_ref ?? '',
-            state: $this->deriveState($status, $startedAt, $expectedNextAt),
+            state: $state,
             lastStatus: $status->value,
             startedAt: $startedAt,
             finishedAt: $finishedAt,

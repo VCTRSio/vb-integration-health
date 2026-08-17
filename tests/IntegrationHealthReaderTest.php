@@ -80,6 +80,34 @@ it('honours the grace period before calling a run overdue', function () {
     expect(vbIntegrationHealthRows(grace: 3600)->first()->state)->toBe(HealthState::Healthy);
 });
 
+it('reports no overdue duration for a row still inside the grace window', function () {
+    vbIntegrationHealthTenant();
+    vbIntegrationHealthSeedRun(['expected_next_at' => now()->subMinutes(5)]);
+
+    $row = vbIntegrationHealthRows(grace: 3600)->first();
+
+    // Grace means "not overdue yet". A row reading Healthy while also carrying
+    // "overdue by 5m" contradicts itself, and every consumer would have to
+    // remember to suppress it — so the duration is withheld at the DTO instead.
+    expect($row->state)->toBe(HealthState::Healthy)
+        ->and($row->overdueSeconds)->toBeNull();
+});
+
+it('reports no overdue duration for a stuck row with no cadence', function () {
+    vbIntegrationHealthTenant();
+    vbIntegrationHealthSeedRun([
+        'status' => IntegrationRunStatus::Running,
+        'started_at' => now()->subHours(9),
+        'finished_at' => null,
+        'expected_next_at' => null,
+    ]);
+
+    $row = vbIntegrationHealthRows()->first();
+
+    expect($row->state)->toBe(HealthState::Stuck)
+        ->and($row->overdueSeconds)->toBeNull();
+});
+
 it('reports a failed run whose next attempt is not yet due as failing', function () {
     vbIntegrationHealthTenant();
     vbIntegrationHealthSeedRun([
