@@ -143,8 +143,12 @@ Escalation is skipped entirely when `escalationEnabled` is false; the board stil
 
 ### HTTP — `src/Http/Controllers/BoardController.php`
 
-- `GET /api/v1/plugins/vb-integration-health/board` — full roster.
-- `GET /api/v1/plugins/vb-integration-health/summary` — counts for the widget.
+- `GET /api/v1/vb-integration-health/board` — full roster.
+- `GET /api/v1/vb-integration-health/summary` — counts for the widget.
+
+Registered in `src/routes.php` under the `['web', 'session-api']` middleware group with
+prefix `api/v1/vb-integration-health` (the scaffold's convention — there is no `/plugins/`
+path segment).
 
 Both gated on `vb-integration-health.board.read.rooftop`.
 
@@ -231,6 +235,7 @@ separately via the `pg_class` assertions above and `php artisan rls:coverage`.
    `distribution`, own `.github/workflows/release.yml`, signing key `angusfox-ed25519-2026`
    (pubkey `Jf8T1JxrKQMZDJhVa5IsbY8GHFPUEHkEdUxaOE6ildw=`). `dist/` is gitignored and built by
    release CI — never committed from a local build.
-4. **Models** — fable 5 implementer, Opus 4.8 reviewer. Never Sonnet.
+4. **Models** — Opus implementer, Opus reviewer. Never Sonnet. (Owner amended this on
+   2026-08-17; the originating brief had specified a fable 5 implementer.)
 5. **HALT AT READY-TO-RELEASE** — no merge, push, tag, publish, or marketplace submission
    without explicit owner approval.
