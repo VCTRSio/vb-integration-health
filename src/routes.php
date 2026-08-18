@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Route;
+use Vctrs\Plugins\VbIntegrationHealth\Http\Controllers\BoardController;
 
 // Session-authed browser surface for the extracted vb-integration-health plugin.
 //
@@ -16,9 +17,13 @@ Route::middleware(['web', 'session-api'])
     ->group(function () {
         // Every route MUST carry a can: gate. Permissions are declared in
         // manifest.json and follow vb-integration-health.<resource>.<action>.<scope>.
-        //
-        // Example:
-        // Route::get('/overview', [OverviewController::class, 'index'])
-        //     ->middleware('can:vb-integration-health.records.read.rooftop')
-        //     ->name('overview');
+        // A sweep in tests/BoardEndpointTest.php fails the suite if one is added
+        // without a gate.
+        Route::get('/board', [BoardController::class, 'index'])
+            ->middleware('can:vb-integration-health.board.read.rooftop')
+            ->name('board');
+
+        Route::get('/summary', [BoardController::class, 'summary'])
+            ->middleware('can:vb-integration-health.board.read.rooftop')
+            ->name('summary');
     });

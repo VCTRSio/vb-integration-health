@@ -7,6 +7,7 @@ namespace Vctrs\Plugins\VbIntegrationHealth;
 use App\Plugins\Contracts\PluginModule;
 use App\Plugins\Contracts\ProvidesScheduledTasks;
 use App\Plugins\PluginManifest;
+use App\Plugins\PluginSettings;
 use App\Plugins\Scheduling\PluginScheduledJob;
 use Illuminate\Support\Facades\Route;
 
@@ -50,15 +51,29 @@ class VbIntegrationHealthServiceProvider implements PluginModule, ProvidesSchedu
     {
         return [
             'vb-integration-health.needsAttention' => [
-            'vb-integration-health.board.read.rooftop',
-            fn (): array => [
-                'type' => 'metric',
-                'payload' => [
-                    'label' => 'Integrations needing attention',
-                        'value' => 0,
-                ],
+                'vb-integration-health.board.read.rooftop',
+                function (): array {
+                    // Same reader construction as BoardController::rows(). Two call
+                    // sites do not earn an abstraction; the manifest defaults are
+                    // repeated literally so each side reads on its own.
+                    $settings = app(PluginSettings::class)->resolve('vb-integration-health');
+
+                    $count = (new Support\IntegrationHealthReader(
+                        (int) ($settings['graceSeconds'] ?? 600),
+                        (int) ($settings['stuckAfterHours'] ?? 6),
+                    ))->rows()
+                        ->filter(fn (Support\IntegrationHealthRow $r) => $r->state->needsAttention())
+                        ->count();
+
+                    return [
+                        'type' => 'metric',
+                        'payload' => [
+                            'label' => 'Integrations needing attention',
+                            'value' => $count,
+                        ],
+                    ];
+                },
             ],
-        ],
         ];
     }
 

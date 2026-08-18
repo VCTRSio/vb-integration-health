@@ -59,11 +59,8 @@ it('installs the signed vb-integration-health and boots its server code', functi
         ->assertOk()
         ->assertJsonPath('data.payload.value', 0);
 
-    // TODO: once src/routes.php declares a real endpoint (see its commented
-    // example), prove it resolves (200 + {status:success}) instead of the 404
-    // the vb-native spike caught:
-    // $this->actingAs($user)
-    //     ->getJson('/api/v1/vb-integration-health/overview')
-    //     ->assertOk()
-    //     ->assertJsonPath('status', 'success');
+    // The plugin's own HTTP surface (/board, /summary) resolving through this
+    // same signed-install path — 200 + the ApiResponse envelope instead of the
+    // 404 the vb-native spike caught — is proven in BoardEndpointTest, which also
+    // pins the `can:` gates and the payload. This file stays about the install.
 });
