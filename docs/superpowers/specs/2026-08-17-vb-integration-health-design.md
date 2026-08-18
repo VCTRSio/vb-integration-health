@@ -5,6 +5,60 @@
 > (shortlist item 3). Grounded against core **`f7ad1f7`** (= `v1.0.0-rc.4`) by reading the
 > tree, not from memory. Prod runs **rc3** (`1579c35`).
 
+---
+
+## AMENDED 2026-08-17 — the read seam was reworked mid-build (READ THIS FIRST)
+
+**This amendment supersedes three passages of the design below. They are left in place
+deliberately — this is the record of what was approved, not a description of what shipped —
+but where they disagree with this block, THIS BLOCK IS THE SHIPPED ARCHITECTURE.**
+
+The three superseded passages are marked inline with **`⚠ SUPERSEDED`** and each points
+back here: the "Core seams consumed" bullet, the "Read model" paragraph, and the "Testing"
+harness pin.
+
+### 1. `App\Models\IntegrationRun` is NOT a sanctioned seam — the import is FORBIDDEN
+
+The design sanctioned reading `App\Models\IntegrationRun` directly, quoting the shortlist
+("Consuming `IntegrationRunRecorder`/`IntegrationRun` is fine"). **That was reversed.**
+The plugin's own `tools/plugin-lint.php` rejects any `App\Models\*` import in `src/`, and
+the owner declined to add an allowlist entry for it. `php tools/plugin-lint.php` must stay
+clean **with NO allowlist** — this is now a binding constraint on the branch, not a
+preference.
+
+The reversal is recorded in full, with the three options considered and the owner's choice,
+in `docs/superpowers/2026-08-17-HANDOFF-paused-for-core-seam.md`. Build was HALTED mid-Task-2
+for it, and a core round was run to add the missing seam.
+
+### 2. The reader no longer runs its own query — it calls `latestPerIdentity()`
+
+The design had the reader running its own `DISTINCT ON (integration_type, target_ref)` query
+over `IntegrationRun`. **It does not.** `src/Support/IntegrationHealthReader.php:44` now calls
+core's `IntegrationRunRecorder::latestPerIdentity()` — the full-roster read seam added by the
+core round above. The rejected alternative was a `DB::table()` rewrite, declined on the
+merits: the query builder gets no Eloquent global scopes, so the tenant fence would have had
+to be hand-written as explicit `WHERE` predicates, duplicating a security control core owns.
+
+`latestPerIdentity()` and `overdue()` narrow the **same** tenant-fenced query inside core, so
+the board and the escalation authority cannot drift about what "the latest run" means. The
+plugin now owns only the derivation (raw runs in, health states out).
+
+What is UNCHANGED: `IntegrationRunRecorder::overdue()` remains the sole escalation authority,
+and the state table and precedence rules below still describe the shipped derivation exactly.
+
+### 3. The test harness pins core `63ace1b`, not `f7ad1f7`
+
+`scripts/test-in-app.sh:48` pins `CORE_PIN=63ace1b` — the merge that landed
+`latestPerIdentity()`. `f7ad1f7` predates the seam, so the suite cannot run against it.
+
+Deployment consequence, unchanged by any of the above: `63ace1b` is merged to core master but
+**NOT deployed** — the seam is post-rc4 and prod runs rc3. The pin lets the suite verify the
+integration locally; shipping the board to production still waits on the owner deploying a
+core build that carries the seam. The escalation half has no such dependency (it rides
+`overdue()`, which is deployed on rc3).
+
+---
+
 ## What this plugin is — and is not
 
 Core already ships the **detection** half of integration health monitoring:
@@ -38,8 +92,10 @@ All read-only or event-emitting. **Zero vctrbase-php edits.**
 
 - `App\Support\Integration\IntegrationRunRecorder::overdue(int $graceSeconds)` — per-tenant,
   shipped rc3, **deployed**. The escalation authority.
-- `App\Models\IntegrationRun` — read directly for the full-roster board query. Sanctioned by
-  the shortlist ("Consuming `IntegrationRunRecorder`/`IntegrationRun` is fine").
+- ⚠ **SUPERSEDED** (see the AMENDED block at the top) — ~~`App\Models\IntegrationRun` — read
+  directly for the full-roster board query. Sanctioned by the shortlist ("Consuming
+  `IntegrationRunRecorder`/`IntegrationRun` is fine").~~ **The import is FORBIDDEN.** What
+  shipped: `IntegrationRunRecorder::latestPerIdentity()`, the full-roster read seam.
 - `App\Support\Integration\IntegrationRunStatus` — status enum.
 - `App\Plugins\Contracts\ProvidesScheduledTasks` + `App\Plugins\Scheduling\PluginScheduledJob`
   — per-tenant scheduled fan-out.
@@ -69,11 +125,16 @@ half at all.
 
 ### Read model — `src/Support/IntegrationHealthReader.php`
 
-Runs its own `DISTINCT ON (integration_type, target_ref)` query over `IntegrationRun`,
-ordered `started_at DESC`, through the **tenant-scoped Eloquent builder** — the same fencing
-`overdue()` relies on (`BelongsToTenant`'s `TenantScope`, plus Postgres RLS at runtime).
-Returns the full roster, not just the broken rows, because `overdue()` alone cannot render a
-board: it has no healthy rows and no "last succeeded 4 minutes ago".
+⚠ **SUPERSEDED** (see the AMENDED block at the top) — ~~Runs its own
+`DISTINCT ON (integration_type, target_ref)` query over `IntegrationRun`, ordered
+`started_at DESC`, through the **tenant-scoped Eloquent builder**~~ — **the reader runs no
+query of its own.** It calls `IntegrationRunRecorder::latestPerIdentity()`
+(`src/Support/IntegrationHealthReader.php:44`), which applies that same `DISTINCT ON` shape
+and the same fencing (`BelongsToTenant`'s `TenantScope`, plus Postgres RLS at runtime)
+**inside core**, narrowing the same query as `overdue()`.
+
+Still accurate: it returns the full roster, not just the broken rows, because `overdue()`
+alone cannot render a board — it has no healthy rows and no "last succeeded 4 minutes ago".
 
 One derived state per identity, evaluated in this precedence order:
 
@@ -193,7 +254,9 @@ and therefore to this plugin. The UI states this rather than implying full cover
 ## Testing
 
 Harness: `bash scripts/test-in-app.sh` against a throwaway `vctrbase-php` worktree pinned to
-core `f7ad1f7` (`git worktree add --detach`, gitignored `vendor/` + `.env` copied from the
+core ⚠ **SUPERSEDED** ~~`f7ad1f7`~~ → **`63ace1b`** (see the AMENDED block at the top:
+`f7ad1f7` predates `latestPerIdentity()`, so the suite cannot run against it)
+(`git worktree add --detach`, gitignored `vendor/` + `.env` copied from the
 main checkout). Plugin migrations are pre-migrated **COMMITTED** inside the script — **no
 `beforeEach` migration hook**, which deadlocks jobs running on the `app_user` RLS connection
 against the owner-connection test transaction (gbp lesson).
@@ -207,8 +270,13 @@ Pest:
 - Cadence-disarmed (not recovered) does **not** close an open episode.
 - Re-break after recovery opens a fresh episode and fires a second task.
 - Serializer withholds `error_message` and `stats`.
-- Ledger RLS verified via `pg_class.relrowsecurity` + `relforcerowsecurity` + policy
-  existence, and the partial unique index rejects a second open episode.
+- Ledger RLS verified via `pg_class.relrowsecurity` + `relforcerowsecurity` + the policy's
+  actual PREDICATE, and the partial unique index rejects a second open episode.
+  (Strengthened 2026-08-17: the test asserted only that the policy NAME existed, which a
+  rewrite to `USING (true)` would have left green. It now reads `pg_policies.qual` and
+  `with_check` back from the catalog and asserts both name `app.bypass_rls`,
+  `app.tenant_type` and `app.tenant_id`. `tools/plugin-lint.php` is no backstop here — it is
+  a substring check over the migration's SOURCE TEXT and never sees what Postgres installed.)
 - `SignedInstallBootTest` + `SigningByteCompatTest` (generator-supplied, must stay green).
 
 Vitest for the board and widget components. Full gate = Pest + vitest + `npm run build`,

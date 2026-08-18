@@ -1,9 +1,35 @@
 # vb-integration-health — PAUSED pending a core read seam
 
+> # ✅ RESOLVED 2026-08-17 — this halt is OVER. Historical record only.
+>
+> **Do not act on the status line or the "To resume" checklist below — both are
+> discharged.** This document is retained because it is the record of WHY a core round
+> happened and why `App\Models\IntegrationRun` is not a sanctioned seam; it is not a
+> description of the branch's current state.
+>
+> **What resolved it:** core added `IntegrationRunRecorder::latestPerIdentity()` (the
+> full-roster read seam), landing on core master at **`63ace1b`**. The plugin's reader was
+> reworked onto it (`src/Support/IntegrationHealthReader.php:44`), the harness was re-pinned
+> from `f7ad1f7` to `63ace1b` (`scripts/test-in-app.sh:48`), and `php tools/plugin-lint.php`
+> is clean **with NO allowlist** — the outcome this halt was called to obtain.
+>
+> **Current state:** all seven implementation tasks complete and reviewed; whole suite green
+> (Pest + vitest + build + lint + typecheck). The branch is at READY-TO-RELEASE, awaiting an
+> owner release decision. Still never pushed, tagged, merged or published.
+>
+> **The `HEAD: c2c1f84` below is eleven-plus commits stale.** For the shipped architecture
+> read the `AMENDED 2026-08-17` block at the top of
+> `docs/superpowers/specs/2026-08-17-vb-integration-health-design.md`.
+>
+> Deployment caveat that did NOT change: `63ace1b` is merged to core master but **not
+> deployed** (prod runs rc3, the seam is post-rc4), so the BOARD's value stays deploy-gated.
+> The escalation half rides `overdue()` and is unaffected.
+
 **Date:** 2026-08-17
 **Branch:** `feat/integration-health-board` (local only — never pushed)
 **HEAD:** `c2c1f84`
-**Status:** Plan execution HALTED mid-Task-2 by owner decision. Not releasable, not merged.
+**Status:** ~~Plan execution HALTED mid-Task-2 by owner decision. Not releasable, not merged.~~
+→ **SUPERSEDED — see the RESOLVED banner above.**
 
 ## Why we stopped
 
