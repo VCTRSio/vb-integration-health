@@ -68,13 +68,31 @@ class SweepIntegrationHealthJob extends PluginScheduledJob
     }
 
     /**
-     * Close episodes whose integration has reported a NEWER run and is no longer
-     * overdue.
+     * Close episodes whose integration has genuinely RECOVERED.
      *
      * "No longer in overdue()" alone is NOT recovery: an identity also leaves that
      * set by having its cadence disarmed (expected_next_at set to NULL), which
-     * means nothing will retry it — the opposite of recovery. So both conditions
-     * are required: a strictly newer run AND a state that is not Overdue/NoCadence.
+     * means nothing will retry it — the opposite of recovery.
+     *
+     * So recovery requires two things: a strictly newer run, AND a state that
+     * implies a TERMINAL run with an ARMED cadence. That second half is an
+     * ALLOWLIST (Healthy, Failing) and must stay one — do NOT "simplify" it back
+     * to a denylist over HealthState. HealthState has six cases, and the three it
+     * excludes are each a way to leave overdue() WITHOUT recovering:
+     *
+     *   - NoCadence — terminal but nothing will retry it (the disarm hole).
+     *   - Running   — a retry is still IN FLIGHT. Nothing has reported yet. If it
+     *                 dies without arming a cadence the identity falls to
+     *                 NoCadence, leaves overdue(), and can never earn a new
+     *                 episode — after the operator was told it recovered.
+     *   - Stuck     — a hung run. Same shape as Running, only worse.
+     *   - Overdue   — a newer run that is itself already past grace. One
+     *                 continuous outage; closing it here would resolve and
+     *                 immediately re-open, earning a SECOND task for one outage.
+     *
+     * Failing IS recovery for this job's purpose: the run reached a terminal state
+     * and armed a next attempt, so the integration is reporting and monitored. The
+     * failure itself is the board's story to tell, not the silence sweep's.
      *
      * @param  Collection<string, IntegrationHealthRow>  $rows
      */
@@ -92,8 +110,7 @@ class SweepIntegrationHealthJob extends PluginScheduledJob
             );
 
             $recovered = $hasNewerRun
-                && $row->state !== HealthState::Overdue
-                && $row->state !== HealthState::NoCadence;
+                && ($row->state === HealthState::Healthy || $row->state === HealthState::Failing);
 
             if (! $recovered) {
                 continue;
@@ -154,8 +171,15 @@ class SweepIntegrationHealthJob extends PluginScheduledJob
                     $label,
                     $episodeStartedAt->toIso8601String(),
                 ),
+                // Both settings are cast the same way, for the same reason: they
+                // arrive from PluginSettings as `mixed` (a JSON round-trip through
+                // data_json), and TaskRequested types them `string` / `?string`.
+                // department keeps its null — an unset department means "no
+                // department", and (string) null would send an empty one instead.
                 priority: (string) ($settings['escalationPriority'] ?? 'normal'),
-                department: $settings['escalationDepartment'] ?? null,
+                department: isset($settings['escalationDepartment'])
+                    ? (string) $settings['escalationDepartment']
+                    : null,
             ));
 
             $this->announce(

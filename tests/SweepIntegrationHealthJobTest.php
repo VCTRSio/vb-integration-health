@@ -79,13 +79,18 @@ if (! function_exists('vbIntegrationHealthRunSweep')) {
 
 if (! function_exists('vbIntegrationHealthStubSettings')) {
     /**
-     * Bind a PluginSettings that answers with fixed values.
+     * Bind a PluginSettings that answers with fixed values FOR THIS PLUGIN ONLY.
      *
      * The real cascade reads the INSTALLED manifest's defaults; these job tests
      * do not install the plugin, so there is no sanctioned seam for writing a
      * tenant override (setOverride() drops any key the manifest does not
      * declare). Stubbing the resolver is the only way to exercise a non-default
      * setting.
+     *
+     * The slug check is not ceremony: this is a container-WIDE singleton, so a
+     * stub that answered for every slug would hand this plugin's settings to any
+     * other plugin resolving during the same test — a false result far from its
+     * cause. Anything that is not this plugin falls through to the real cascade.
      *
      * @param  array<string, mixed>  $settings
      */
@@ -99,7 +104,9 @@ if (! function_exists('vbIntegrationHealthStubSettings')) {
             /** @return array<string, mixed> */
             public function resolve(string $slug): array
             {
-                return $this->stub;
+                return $slug === 'vb-integration-health'
+                    ? $this->stub
+                    : parent::resolve($slug);
             }
         });
     }
@@ -182,6 +189,67 @@ it('does NOT close the episode when the cadence is merely disarmed', function ()
     expect(IntegrationHealthEscalation::whereNull('resolved_at')->count())->toBe(1);
 });
 
+it('does NOT close the episode while a newer run is still in flight', function () {
+    vbIntegrationHealthSweepTenant();
+    vbIntegrationHealthSweepSeedRun();
+    vbIntegrationHealthRunSweep();
+
+    Event::fake([TaskRequested::class, FeedEventRequested::class]);
+
+    // A retry is IN FLIGHT: newer than the open episode, but non-terminal and
+    // with no cadence armed yet, so it derives as Running. It is NOT recovery —
+    // nothing has reported successfully. If this closed the episode, the run
+    // dying without arming a cadence would drop the identity to NoCadence, out
+    // of overdue() and therefore out of reach of a NEW episode — after the
+    // operator had already been told it was reporting again.
+    vbIntegrationHealthSweepSeedRun([
+        'status' => IntegrationRunStatus::Running,
+        'started_at' => now(),
+        'finished_at' => null,
+        'expected_next_at' => null,
+    ]);
+
+    vbIntegrationHealthRunSweep();
+
+    expect(IntegrationHealthEscalation::whereNull('resolved_at')->count())->toBe(1)
+        ->and(IntegrationHealthEscalation::whereNotNull('resolved_at')->count())->toBe(0);
+
+    Event::assertNotDispatched(
+        FeedEventRequested::class,
+        fn (FeedEventRequested $e) => $e->eventType === 'integration.recovered'
+    );
+});
+
+it('does NOT close and re-open the episode when the newer run is itself already overdue', function () {
+    vbIntegrationHealthSweepTenant();
+    Event::fake([TaskRequested::class, FeedEventRequested::class]);
+
+    vbIntegrationHealthSweepSeedRun();
+    vbIntegrationHealthRunSweep();
+
+    // A retry landed and failed with a SHORT cadence, so it is newer than the
+    // open episode yet already past grace itself. One continuous outage: the
+    // episode must stay open, which is what stops openEpisode() from minting a
+    // second task for it.
+    vbIntegrationHealthSweepSeedRun([
+        'status' => IntegrationRunStatus::Failed,
+        'started_at' => now()->subMinutes(25),
+        'finished_at' => now()->subMinutes(25),
+        'expected_next_at' => now()->subMinutes(20),
+    ]);
+
+    vbIntegrationHealthRunSweep();
+
+    Event::assertDispatchedTimes(TaskRequested::class, 1);
+    Event::assertNotDispatched(
+        FeedEventRequested::class,
+        fn (FeedEventRequested $e) => $e->eventType === 'integration.recovered'
+    );
+
+    expect(IntegrationHealthEscalation::count())->toBe(1)
+        ->and(IntegrationHealthEscalation::whereNull('resolved_at')->count())->toBe(1);
+});
+
 it('opens a fresh episode and requests a second task when an integration re-breaks', function () {
     vbIntegrationHealthSweepTenant();
     vbIntegrationHealthSweepSeedRun();
@@ -210,6 +278,15 @@ it('opens a fresh episode and requests a second task when an integration re-brea
         ->and(IntegrationHealthEscalation::whereNull('resolved_at')->count())->toBe(1);
 });
 
+/**
+ * This guards the CHOICE OF ESCALATION AUTHORITY, not a branch in the job.
+ *
+ * The job contains no stuck-handling logic at all. A stuck run is excluded
+ * because core's IntegrationRunRecorder::overdue() — the sole authority the job
+ * iterates — skips a NULL expected_next_at. This test therefore fails if someone
+ * swaps the authority for something that escalates stuck runs (the reader's own
+ * Overdue/Stuck derivation, say); no edit to this job's own branches can break it.
+ */
 it('does not escalate a stuck run', function () {
     vbIntegrationHealthSweepTenant();
     Event::fake([TaskRequested::class]);
