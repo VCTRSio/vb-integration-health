@@ -106,6 +106,16 @@ final class IntegrationHealthReader
      *                  more urgent fact.
      *  5. Failing    — last attempt failed, next attempt still to come.
      *  6. Healthy    — succeeded, next run in the future.
+     *
+     * ASSUMPTION, load-bearing for 1–2: a NON-TERMINAL (running) row never carries an
+     * armed expected_next_at. The non-terminal branch is checked FIRST, so if one ever
+     * did, it would derive Running/Stuck while core's overdue() — which filters on
+     * expected_next_at alone and ignores status — would return that same row as
+     * overdue, and the board would contradict the escalation authority. This holds
+     * because every known writer arms its cadence only on the terminal transition:
+     * IntegrationRunRecorder::start() opens a run with status=running and NO
+     * expected_next_at, and succeed()/fail() are what set it. A future writer that
+     * armed a cadence at start() would break this precedence, not merely bend it.
      */
     private function deriveState(
         IntegrationRunStatus $status,

@@ -117,11 +117,24 @@ final class EscalationLedger
     }
 
     /**
-     * Mark an episode recovered. Idempotent: the FIRST resolution wins.
+     * Mark an episode recovered, preserving an existing resolved_at.
      *
      * resolved_at is the record of when the integration actually recovered, so a
-     * second call (two sweeps racing, or a re-run of the same tick) must not
-     * overwrite it with a later "now" and lose the real recovery time.
+     * re-resolution must not overwrite it with a later "now" and lose the real
+     * recovery time.
+     *
+     * The guard is NOT race protection, and must not be read as any. It tests the
+     * IN-MEMORY model, so it only defends against re-resolving the SAME instance
+     * (a re-run tick, or a second pass over one collection). Two concurrent sweeps
+     * holding SEPARATE instances both read resolved_at as NULL and both write; the
+     * later write wins and resolved_at drifts by however far apart the two sweeps
+     * ran. Making this genuinely atomic would need a conditional UPDATE
+     * (`WHERE resolved_at IS NULL`) rather than a read-then-save.
+     *
+     * That drift is tolerated deliberately: the blast radius is the accuracy of an
+     * audit timestamp. It cannot cause re-escalation — the episode is resolved
+     * either way, so the partial unique index frees the identity exactly once, and
+     * a duplicate task would require a whole new episode to be opened.
      */
     public function resolveEpisode(IntegrationHealthEscalation $episode): void
     {

@@ -58,13 +58,37 @@ class SweepIntegrationHealthJob extends PluginScheduledJob
         // Recovery is announced even when escalation is switched off: an episode
         // opened while it was on must still be closed, or the identity is
         // permanently barred from earning a task if escalation is switched back on.
-        $this->closeRecoveredEpisodes($ledger, $rows);
+        $recoveredKeys = $this->closeRecoveredEpisodes($ledger, $rows);
 
         if (($settings['escalationEnabled'] ?? true) === false) {
             return;
         }
 
-        $this->openNewEpisodes($ledger, $settings, $grace);
+        // THE TWO-CLOCK HAZARD. This tick reads the wall clock TWICE and the two
+        // reads disagree: the roster snapshot above resolved now() when it derived
+        // each row's state, and overdue() below resolves now() again to build its
+        // own threshold. Between those two instants the clock moves.
+        //
+        // An identity whose expected_next_at falls INSIDE that gap is judged by both
+        // halves, and they reach opposite verdicts on one continuous outage:
+        //
+        //   1. the snapshot says it is still within grace  → RECOVERED
+        //      → the episode is resolved and `integration.recovered` is announced;
+        //   2. overdue() says it is now past grace         → OVERDUE
+        //      → the identity has no open episode any more (step 1 just closed it),
+        //        so the partial unique index no longer blocks it, a FRESH episode
+        //        opens and a SECOND TaskRequested fires.
+        //
+        // Net effect: the operator is told an integration recovered and then
+        // immediately re-broke, and gets a duplicate task, for an outage that never
+        // actually ended. The window is small but it is real, and it is widest
+        // exactly when the roster is large (the gap is the roster query's own
+        // duration) — i.e. on the busiest tenants.
+        //
+        // Fix: an identity resolved by THIS tick is not eligible to open a new
+        // episode in the SAME tick. It stays escalatable on every later tick — by
+        // then both halves see a clock past expected_next_at and agree.
+        $this->openNewEpisodes($ledger, $settings, $grace, $recoveredKeys);
     }
 
     /**
@@ -95,9 +119,15 @@ class SweepIntegrationHealthJob extends PluginScheduledJob
      * failure itself is the board's story to tell, not the silence sweep's.
      *
      * @param  Collection<string, IntegrationHealthRow>  $rows
+     * @return array<string, true>  Identity keys resolved by THIS tick, as a set.
+     *                              Returned (not discarded) so openNewEpisodes()
+     *                              can skip them — see the two-clock hazard note
+     *                              in run().
      */
-    private function closeRecoveredEpisodes(EscalationLedger $ledger, Collection $rows): void
+    private function closeRecoveredEpisodes(EscalationLedger $ledger, Collection $rows): array
     {
+        $recoveredKeys = [];
+
         foreach ($ledger->openEpisodes() as $key => $episode) {
             $row = $rows->get($key);
 
@@ -117,6 +147,7 @@ class SweepIntegrationHealthJob extends PluginScheduledJob
             }
 
             $ledger->resolveEpisode($episode);
+            $recoveredKeys[$key] = true;
 
             $this->announce(
                 $episode->integration_type,
@@ -129,18 +160,35 @@ class SweepIntegrationHealthJob extends PluginScheduledJob
                 'normal',
             );
         }
+
+        return $recoveredKeys;
     }
 
     /**
      * @param  array<string, mixed>  $settings
+     * @param  array<string, true>  $recoveredKeys  Identities this tick already
+     *                                              resolved; see run()'s two-clock note.
      */
-    private function openNewEpisodes(EscalationLedger $ledger, array $settings, int $grace): void
-    {
+    private function openNewEpisodes(
+        EscalationLedger $ledger,
+        array $settings,
+        int $grace,
+        array $recoveredKeys = [],
+    ): void {
         foreach (app(IntegrationRunRecorder::class)->overdue($grace) as $run) {
             $integrationType = (string) $run->integration_type;
             // NULL collapses to '' so an identity keys the same way here, in the
             // reader, and in the ledger's partial unique index.
             $targetRef = (string) ($run->target_ref ?? '');
+
+            // Two-clock guard. This tick already announced this identity as
+            // recovered, so re-escalating it HERE would report one continuous
+            // outage as recovered-then-re-broken and mint a duplicate task. Skipping
+            // only suppresses the SAME tick: if the integration really is still
+            // silent, the next tick sees it consistently and escalates properly.
+            if (isset($recoveredKeys[EscalationLedger::identityKey($integrationType, $targetRef)])) {
+                continue;
+            }
 
             $episodeStartedAt = $run->expected_next_at !== null
                 ? CarbonImmutable::parse($run->expected_next_at)

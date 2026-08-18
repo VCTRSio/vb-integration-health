@@ -6,8 +6,12 @@ use App\Events\FeedEventRequested;
 use App\Events\TaskRequested;
 use App\Models\IntegrationRun;
 use App\Plugins\PluginSettings;
+use App\Support\Integration\IntegrationRunRecorder;
 use App\Support\Integration\IntegrationRunStatus;
 use App\Support\TenantContext;
+use Carbon\Carbon;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Event;
 use Vctrs\Plugins\VbIntegrationHealth\Jobs\SweepIntegrationHealthJob;
 use Vctrs\Plugins\VbIntegrationHealth\Models\IntegrationHealthEscalation;
@@ -112,6 +116,118 @@ if (! function_exists('vbIntegrationHealthStubSettings')) {
     }
 }
 
+if (! function_exists('vbIntegrationHealthFreezeClock')) {
+    /** Freeze BOTH Carbon clocks. Laravel's TestCase::tearDown() unfreezes them. */
+    function vbIntegrationHealthFreezeClock(CarbonImmutable $at): void
+    {
+        Carbon::setTestNow($at);
+        CarbonImmutable::setTestNow($at);
+    }
+}
+
+if (! function_exists('vbIntegrationHealthWidenSweepClockGap')) {
+    /**
+     * Force the sweep's TWO-CLOCK WINDOW open by the given number of seconds.
+     *
+     * run() reads the wall clock twice — once for the roster snapshot that decides
+     * RECOVERY, once inside overdue() that decides ESCALATION — and in production
+     * the gap between them is the roster query's own duration (sub-millisecond to
+     * milliseconds). That is far too small to land an expected_next_at inside
+     * deterministically, so this decorator advances the frozen clock at the moment
+     * overdue() is called: precisely "time passed after the snapshot was taken".
+     *
+     * It fakes only the CLOCK. Both queries still run for real against real rows,
+     * and the delegate is the real recorder, so the divergence the test observes is
+     * the job's own logic reacting to a moved clock — not a stubbed verdict.
+     *
+     * Bound as a plain object rather than a subclass because IntegrationRunRecorder
+     * is `final`; both call sites resolve it through app() and neither type-hints
+     * the result, so a forwarding decorator is substitutable here.
+     */
+    function vbIntegrationHealthWidenSweepClockGap(int $seconds): void
+    {
+        app()->instance(IntegrationRunRecorder::class, new class(new IntegrationRunRecorder, $seconds)
+        {
+            public function __construct(
+                private readonly IntegrationRunRecorder $inner,
+                private readonly int $seconds,
+            ) {}
+
+            public function overdue(int $graceSeconds = 0): Collection
+            {
+                // The gap. The caller's roster snapshot is already taken; this is
+                // the clock it will NOT be re-evaluated against.
+                Carbon::setTestNow(Carbon::now()->addSeconds($this->seconds));
+                CarbonImmutable::setTestNow(CarbonImmutable::now()->addSeconds($this->seconds));
+
+                return $this->inner->overdue($graceSeconds);
+            }
+
+            /** latestPerIdentity(), start(), … pass straight through untouched. */
+            public function __call(string $method, array $arguments): mixed
+            {
+                return $this->inner->{$method}(...$arguments);
+            }
+        });
+    }
+}
+
+it('does not re-escalate an identity it resolved earlier in the SAME tick', function () {
+    // THE TWO-CLOCK HAZARD (see the long note in SweepIntegrationHealthJob::run()).
+    // The tick's two halves read the clock separately, so an identity whose
+    // expected_next_at falls between the two reads is judged RECOVERED by the
+    // roster snapshot and OVERDUE by overdue() — closing the episode, announcing a
+    // recovery that never happened, then opening a fresh episode and minting a
+    // SECOND task for one continuous outage.
+    vbIntegrationHealthSweepTenant();
+
+    $t0 = CarbonImmutable::parse('2026-08-17 12:00:00');
+    vbIntegrationHealthFreezeClock($t0);
+
+    // Break it — episode #1 opens and earns its (correct, expected) first task.
+    Event::fake([TaskRequested::class, FeedEventRequested::class]);
+    vbIntegrationHealthSweepSeedRun([
+        'started_at' => $t0->subHours(2),
+        'finished_at' => $t0->subHours(2),
+        'expected_next_at' => $t0->subHour(),
+    ]);
+    vbIntegrationHealthRunSweep();
+
+    expect(IntegrationHealthEscalation::whereNull('resolved_at')->count())->toBe(1);
+    Event::assertDispatchedTimes(TaskRequested::class, 1);
+
+    // A newer run lands, next due 60s out. At the SNAPSHOT clock that is inside
+    // grace (600s default), so the roster reads it Healthy → recovered.
+    vbIntegrationHealthSweepSeedRun([
+        'started_at' => $t0,
+        'finished_at' => $t0,
+        'expected_next_at' => $t0->addSeconds(60),
+    ]);
+
+    Event::fake([TaskRequested::class, FeedEventRequested::class]);
+
+    // Now hold the snapshot and move the clock an hour before overdue() runs:
+    // its threshold becomes t0+3000, which is past that same expected_next_at.
+    // Both verdicts, opposite answers, one outage.
+    vbIntegrationHealthWidenSweepClockGap(3600);
+
+    vbIntegrationHealthRunSweep();
+
+    // Recovery is announced exactly once — and NOTHING else. With the guard
+    // removed this is 2 events (recovered + integration.silent).
+    Event::assertDispatchedTimes(FeedEventRequested::class, 1);
+    Event::assertDispatched(
+        FeedEventRequested::class,
+        fn (FeedEventRequested $e) => $e->eventType === 'integration.recovered'
+    );
+
+    // The duplicate task is the operator-visible harm, and the second episode is
+    // the state corruption behind it. Neither may happen.
+    Event::assertNotDispatched(TaskRequested::class);
+    expect(IntegrationHealthEscalation::count())->toBe(1)
+        ->and(IntegrationHealthEscalation::whereNull('resolved_at')->count())->toBe(0);
+});
+
 it('opens an episode and requests a task when an integration goes overdue', function () {
     vbIntegrationHealthSweepTenant();
     Event::fake([TaskRequested::class, FeedEventRequested::class]);
@@ -171,10 +287,64 @@ it('closes the episode and announces recovery when a newer run arrives', functio
     Event::assertNotDispatched(TaskRequested::class);
 });
 
+it('closes the episode when the newer run FAILED but armed a future cadence', function () {
+    // Covers the `|| $row->state === HealthState::Failing` arm of the recovery
+    // allowlist in closeRecoveredEpisodes(), which nothing else exercises: delete
+    // that clause and every other test in this file still passes.
+    //
+    // It encodes a CONTESTED judgement — does a failing-but-REPORTING integration
+    // end a SILENCE episode? Decided: YES. This sweep escalates silence, not
+    // failure. The run reached a terminal state and armed a next attempt, so the
+    // integration is talking to us and is still monitored; the failure itself is
+    // the board's story to tell. Leaving the episode open instead would keep an
+    // escalation task alive for an integration that is demonstrably reporting.
+    //
+    // The distinction from the already-overdue Failed fixture below is the CADENCE:
+    // that one is overdue AGAIN (expected_next_at in the past → state Overdue, one
+    // continuous outage), this one has a future cadence (→ state Failing, recovered).
+    vbIntegrationHealthSweepTenant();
+    vbIntegrationHealthSweepSeedRun();
+    vbIntegrationHealthRunSweep();
+
+    expect(IntegrationHealthEscalation::whereNull('resolved_at')->count())->toBe(1);
+
+    Event::fake([TaskRequested::class, FeedEventRequested::class]);
+
+    // Newer than the open episode, FAILED, and its next attempt is genuinely in
+    // the future — so it derives as Failing, not Overdue.
+    vbIntegrationHealthSweepSeedRun([
+        'status' => IntegrationRunStatus::Failed,
+        'started_at' => now(),
+        'finished_at' => now(),
+        'expected_next_at' => now()->addHour(),
+    ]);
+
+    vbIntegrationHealthRunSweep();
+
+    expect(IntegrationHealthEscalation::whereNull('resolved_at')->count())->toBe(0)
+        ->and(IntegrationHealthEscalation::whereNotNull('resolved_at')->count())->toBe(1);
+
+    Event::assertDispatched(
+        FeedEventRequested::class,
+        fn (FeedEventRequested $e) => $e->eventType === 'integration.recovered'
+            && $e->sourceId === EscalationLedger::identityKey('oauth_token_refresh', 'conn-1')
+    );
+
+    // Recovery announces; it must not also escalate.
+    Event::assertNotDispatched(TaskRequested::class);
+});
+
 it('does NOT close the episode when the cadence is merely disarmed', function () {
     vbIntegrationHealthSweepTenant();
     vbIntegrationHealthSweepSeedRun();
     vbIntegrationHealthRunSweep();
+
+    // Faked for the same reason as its six siblings: without this the sweep
+    // dispatches REAL TaskRequested / FeedEventRequested events into whatever
+    // listeners the host has registered, so this test's outcome would depend on
+    // core's listener set rather than on the job. It also lets the recovery
+    // assertion below be stated positively.
+    Event::fake([TaskRequested::class, FeedEventRequested::class]);
 
     // A newer run exists but declares NO cadence. The integration left overdue()
     // without recovering — nothing will retry it. The episode must stay open.
@@ -187,6 +357,11 @@ it('does NOT close the episode when the cadence is merely disarmed', function ()
     vbIntegrationHealthRunSweep();
 
     expect(IntegrationHealthEscalation::whereNull('resolved_at')->count())->toBe(1);
+
+    Event::assertNotDispatched(
+        FeedEventRequested::class,
+        fn (FeedEventRequested $e) => $e->eventType === 'integration.recovered'
+    );
 });
 
 it('does NOT close the episode while a newer run is still in flight', function () {
