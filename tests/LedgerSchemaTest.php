@@ -33,15 +33,38 @@ it('enables and forces row level security on the ledger', function () {
         ->and($row->relforcerowsecurity)->toBeTrue();
 });
 
-it('carries a tenant isolation policy', function () {
+it('carries a tenant isolation policy whose PREDICATE actually fences the tenant', function () {
+    // The policy's NAME proves nothing. Rewriting the body to `USING (true)` — the
+    // total loss of tenant isolation — leaves the name intact, and tools/plugin-lint.php
+    // is no backstop either: it is a substring check over the migration's SOURCE
+    // TEXT, so it never sees what Postgres actually installed. This asserts the
+    // predicate Postgres is enforcing, read back from the catalog.
     $ledger = vbIntegrationHealthLedger();
 
     $policy = DB::selectOne(
-        'SELECT policyname FROM pg_policies WHERE tablename = ? AND policyname = ?',
+        'SELECT qual, with_check FROM pg_policies WHERE tablename = ? AND policyname = ?',
         [$ledger, $ledger.'_tenant_isolation']
     );
 
     expect($policy)->not->toBeNull();
+
+    // Both halves are asserted. USING fences what a tenant can SEE; WITH CHECK
+    // fences what it can WRITE. Postgres falls back to USING when WITH CHECK is
+    // omitted, so a missing WITH CHECK is not a hole today — but it is an implicit
+    // one, and pinning both is what makes a future divergence fail here.
+    foreach (['qual' => $policy->qual, 'with_check' => $policy->with_check] as $half => $predicate) {
+        expect($predicate)->not->toBeNull("policy is missing its {$half} predicate")
+            // The three settings the fence is actually built out of. Losing
+            // app.tenant_id alone would let every tenant read every row.
+            ->and($predicate)->toContain('app.bypass_rls')
+            ->and($predicate)->toContain('app.tenant_type')
+            ->and($predicate)->toContain('app.tenant_id')
+            // The columns are compared, not merely mentioned.
+            ->and($predicate)->toContain('tenant_type')
+            ->and($predicate)->toContain('tenant_id')
+            // The specific catastrophic rewrite this test exists to catch.
+            ->and(trim($predicate))->not->toBe('true');
+    }
 });
 
 it('is owned by postgres', function () {

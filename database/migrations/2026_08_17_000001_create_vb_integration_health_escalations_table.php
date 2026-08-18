@@ -44,10 +44,17 @@ return new class extends Migration
      * copied byte-for-byte from that sweep.
      *
      * Every statement here runs UNCONDITIONALLY (not behind the hasTable guard) and
-     * every statement is idempotent, so this block is self-sufficient on ANY
-     * substrate: a fresh create, and equally a host that already owns the table
-     * from a pre-fix migration — which is why the target_ref default is (re)set
-     * here and not only in Schema::create.
+     * every statement is idempotent, so this block re-asserts the full set of
+     * invariants on a fresh create AND on a host that already owns the table from a
+     * pre-fix migration — which is why the target_ref default is (re)set here and
+     * not only in Schema::create.
+     *
+     * ONE caveat, deliberately not coded around: the partial unique index below is
+     * created with IF NOT EXISTS, which matches on index NAME only and ABORTS if the
+     * host already holds duplicate open episodes for one identity. 0.1.0 is the first
+     * release, so no such host exists — but this block is "idempotent", not
+     * "repairing", and a future upgrade path that can inherit dirty data must
+     * de-duplicate before this migration runs.
      */
     private function applyRlsAndInvariants(): void
     {
@@ -59,7 +66,17 @@ return new class extends Migration
         SQL;
         DB::unprepared("ALTER TABLE public.{$t} ENABLE ROW LEVEL SECURITY;");
         DB::unprepared("DROP POLICY IF EXISTS {$t}_tenant_isolation ON public.{$t};");
-        DB::unprepared("CREATE POLICY {$t}_tenant_isolation ON public.{$t} USING ({$predicate});");
+        // USING fences what a tenant can SEE; WITH CHECK fences what it can WRITE.
+        // Spelling both out is redundant TODAY — Postgres falls back to USING for the
+        // write check when WITH CHECK is omitted — but the fallback is implicit, and
+        // core's integration_runs policy (the table this plugin reads) spells both
+        // out. Stating it explicitly is what makes a future divergence between the
+        // read and write predicates visible instead of silent.
+        DB::unprepared(
+            "CREATE POLICY {$t}_tenant_isolation ON public.{$t}
+             USING ({$predicate})
+             WITH CHECK ({$predicate});"
+        );
         DB::unprepared("ALTER TABLE public.{$t} FORCE ROW LEVEL SECURITY;");
         DB::unprepared(<<<SQL
             DO \$\$ BEGIN
