@@ -43,8 +43,12 @@ function row(overrides: Record<string, unknown> = {}) {
     integrationType: 'oauth_token_refresh',
     targetRef: '0f8a1c2d-4e5f-6071-8293-a4b5c6d7e8f9',
     state: 'healthy',
+    // needsAttention / lastStatus / finishedAt are unread by the render today —
+    // they are a deliberate, stable part of the API payload, so the fixture keeps
+    // them. lastStatus mirrors core's IntegrationRunStatus, whose only cases are
+    // succeeded / failed / running; 'success' is a value the API can never emit.
     needsAttention: false,
-    lastStatus: 'success',
+    lastStatus: 'succeeded',
     startedAt: '2026-08-17T10:00:00+00:00',
     finishedAt: '2026-08-17T10:00:30+00:00',
     expectedNextAt: '2026-08-17T11:00:00+00:00',
@@ -86,6 +90,19 @@ describe('formatOverdue', () => {
     expect(formatOverdue(120)).toBe('2m');
     expect(formatOverdue(7200)).toBe('2h');
     expect(formatOverdue(172800)).toBe('2d');
+  });
+
+  it('distinguishes a sub-minute overdue row from no duration at all', () => {
+    // Math.floor(30 / 60) is 0, so a naive minute branch renders '0m' for a row
+    // that IS overdue — indistinguishable from a measurement never taken. Grace
+    // is configurable (and may be 0), so this is reachable, not theoretical.
+    expect(formatOverdue(30)).toBe('<1m');
+    expect(formatOverdue(1)).toBe('<1m');
+    expect(formatOverdue(59)).toBe('<1m');
+
+    // The boundary still reads as a real minute, and the null case stays empty.
+    expect(formatOverdue(60)).toBe('1m');
+    expect(formatOverdue(null)).toBe('');
   });
 });
 

@@ -13,8 +13,6 @@ declare(strict_types=1);
  *
  *   - registers a PSR-4 autoloader mapping Vctrs\Plugins\VbIntegrationHealth\ → PLUGIN_SRC/src
  *     (for unit / job tests that reference plugin classes without installing it);
- *   - provides pluginRunMigrations() to create the plugin tables directly
- *     (unit tests);
  *   - provides pluginBindTenant() to construct and bind a real TenantContext;
  *   - provides pluginZip() + pluginInstallSignedAndBoot() — the proven
  *     signed-install → refresh → explicit-migrate → bootProviders sequence
@@ -69,23 +67,6 @@ if (! defined('VbIntegrationHealth_BOOTSTRAP_AUTOLOAD')) {
             require_once $file;
         }
     });
-}
-
-if (! function_exists('pluginRunMigrations')) {
-    /**
-     * Run this plugin's migration files directly (idempotent — each migration
-     * short-circuits when its table already exists). Used by unit/job tests
-     * that exercise plugin services against real tables without a full
-     * install.
-     */
-    function pluginRunMigrations(): void
-    {
-        $dir = pluginSrc().'/database/migrations';
-        foreach (glob($dir.'/*.php') ?: [] as $path) {
-            $migration = require $path; // returns the anonymous Migration instance
-            $migration->up();
-        }
-    }
 }
 
 if (! function_exists('pluginBindTenant')) {

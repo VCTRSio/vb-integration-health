@@ -108,7 +108,14 @@ const plugin: PluginModule = {
                     {
                       type: 'button',
                       title: row.targetRef,
-                      onClick: () => navigator.clipboard?.writeText(row.targetRef),
+                      // writeText() REJECTS on a denied clipboard permission (and
+                      // on a non-secure origin). Unhandled, that is an uncaught
+                      // rejection in a dealer's console for a copy they simply are
+                      // not allowed to make. The full ref is already in `title`,
+                      // so failing quietly costs the user nothing.
+                      onClick: () => {
+                        navigator.clipboard?.writeText(row.targetRef).catch(() => {});
+                      },
                     },
                     row.targetRef.slice(0, 8),
                   )

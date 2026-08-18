@@ -81,10 +81,14 @@ if [ "$WT_SHA" != "$PIN_SHA" ]; then
   echo ">> worktree is at ${WT_SHA:0:7}, pin is ${PIN_SHA:0:7} — re-pointing"
   # The plugin tests/ sync lives at an UNTRACKED path that core does not carry,
   # so a forced detached checkout cannot fight it; it is wiped and re-synced
-  # below regardless. --force also discards the in-tree-plugin removal made by
-  # a previous run (see below), which this script redoes every time anyway.
-  rm -rf "$DEST"
-  git -C "$WT" checkout --detach --force "$CORE_PIN" >/dev/null 2>&1 || true
+  # below regardless (see the `rm -rf "$DEST"` at the sync step). --force also
+  # discards the in-tree-plugin removal made by a previous run, which this script
+  # redoes every time anyway.
+  #
+  # stderr is deliberately NOT swallowed: when this checkout fails the FATAL below
+  # is generic ("worktree is at X but the pin is Y"), and git's own message is the
+  # only thing that says WHY — a locked index, a missing object, a dirty tree.
+  git -C "$WT" checkout --detach --force "$CORE_PIN" >/dev/null || true
 
   WT_SHA="$(git -C "$WT" rev-parse HEAD)"
   if [ "$WT_SHA" != "$PIN_SHA" ]; then
@@ -101,11 +105,11 @@ rm -rf "$DEST"
 mkdir -p "$DEST"
 cp -R "$PLUGIN/tests/." "$DEST/"
 
-# Remove the in-tree vb-integration-health plugin from the throwaway worktree so the in-tree
-# copy does not shadow the uploaded install (its manifest declares nav key
-# `vb-integration-health` + the /dashboard/certifications routes, which would collide with the
-# uploaded plugin installed in-process). Removing it keeps the harness reproducible
-# (the worktree is a throwaway test mount).
+# Defensive only: core carries NO in-tree plugins/vb-integration-health at $CORE_PIN, so
+# this never fires today. It is retained because the harness installs the uploaded
+# plugin in-process under the same slug — should core ever vendor one, the in-tree
+# copy would shadow the uploaded install and every route/widget assertion would
+# silently exercise the wrong code. The guard is cheap; the failure it prevents is not.
 if [ -d "$WT/plugins/vb-integration-health" ]; then
   echo ">> removing in-tree plugins/vb-integration-health from worktree ($WT)"
   rm -rf "$WT/plugins/vb-integration-health"
@@ -121,6 +125,16 @@ docker compose exec -T postgres sh -c \
    echo '   '$DB' ready'"
 
 echo ">> running pest ($TARGET) in worktree ($WT)…"
+# NOTE on the core `artisan migrate` below: its stdout is silenced (hundreds of
+# routine migration lines) but its stderr is NOT. The step is allowed to fail
+# (`|| true`) because the schema dump has usually already supplied the tables —
+# but a genuinely broken core migration would then leave a HALF-BUILT database
+# and surface far away as an inscrutable Pest failure. Letting stderr through is
+# what names the real cause at the point it happens.
+#
+# Everything inside the `sh -c "…"` string below is ONE logical line: a
+# backslash-newline inside double quotes is a line continuation and is removed.
+# Do NOT add a `#` comment in there — it would comment out every command after it.
 docker compose run --rm -T \
   -v "$WT:/var/www/html" \
   -v "$MAIN/vendor:/var/www/html/vendor" \
@@ -129,6 +143,6 @@ docker compose run --rm -T \
   -e PLUGIN_SRC=/plugin-src -e PLUGIN_PRIV="$PRIV" -e PLUGIN_PUB="$PUB" \
   app sh -c "rm -rf database/schema 2>/dev/null || true; \
              touch .env; \
-             php artisan migrate --force --no-interaction >/dev/null 2>&1 || true; \
+             php artisan migrate --force --no-interaction >/dev/null || true; \
              php artisan migrate --force --no-interaction --realpath --path=/plugin-src/database/migrations && \
              php -d memory_limit=1024M ./vendor/bin/pest $TARGET $EXTRA_ARGS"

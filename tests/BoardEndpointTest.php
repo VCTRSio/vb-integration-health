@@ -141,9 +141,14 @@ it('summarises how many integrations need attention', function () {
 it('reports coverage limits so an empty board is not read as all-healthy', function () {
     $user = vbIntegrationHealthBoardUser();
 
-    $coverage = $this->actingAs($user)
-        ->getJson('/api/v1/vb-integration-health/board')
-        ->json('data.coverage');
+    $response = $this->actingAs($user)->getJson('/api/v1/vb-integration-health/board');
+
+    // Asserted BEFORE reading the payload: without it a 403/500 makes `json()`
+    // return null and the failure surfaces as "trying to access array offset on
+    // null" — which names neither the status nor the route that produced it.
+    $response->assertOk();
+
+    $coverage = $response->json('data.coverage');
 
     expect($coverage['monitoredCount'])->toBe(0)
         ->and($coverage['requiresRecordedRun'])->toBeTrue();
@@ -191,10 +196,19 @@ it('resolves the dashboard widget from the live roster', function () {
 it('gates every plugin route on a permission', function () {
     vbIntegrationHealthBoardUser();
 
+    // Routes are selected by NAME prefix, not URI prefix. src/routes.php sets
+    // ->name('vb-integration-health.api.') on the group, so the name travels with
+    // the plugin's registration wherever it is mounted — whereas a URI-prefix
+    // filter only ever sees routes under api/v1/vb-integration-health. A future
+    // plugin route registered on ANY other prefix (a webhook, a dashboard page, a
+    // second api version) would slip straight past a URI filter and out of the
+    // only guard that proves every route carries a can: gate.
+    $isPluginRoute = fn ($route) => str_starts_with((string) $route->getName(), 'vb-integration-health.');
+
     $ungated = [];
 
     foreach (Route::getRoutes() as $route) {
-        if (! str_starts_with($route->uri(), 'api/v1/vb-integration-health')) {
+        if (! $isPluginRoute($route)) {
             continue;
         }
 
@@ -211,9 +225,8 @@ it('gates every plugin route on a permission', function () {
     }
 
     // Non-empty guard: an empty route list is also "all gated", so the sweep
-    // would pass against a plugin that registered nothing.
+    // would pass against a plugin that registered nothing — or against a naming
+    // convention that silently changed out from under this filter.
     expect($ungated)->toBe([])
-        ->and(collect(Route::getRoutes())->filter(
-            fn ($r) => str_starts_with($r->uri(), 'api/v1/vb-integration-health')
-        ))->not->toBeEmpty();
+        ->and(collect(Route::getRoutes())->filter($isPluginRoute))->not->toBeEmpty();
 });

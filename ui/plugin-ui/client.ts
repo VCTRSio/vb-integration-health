@@ -70,7 +70,14 @@ async function unwrap<T>(request: Promise<{ data: ApiEnvelope<T> }>): Promise<T>
       const envelope = response.data;
 
       throw new ApiClientError(
-        envelope?.error ?? (err as Error).message,
+        // `as unknown as Error` (not a bare `as Error`) is the compiler's own
+        // prescribed form: the `'response' in err` guard above has already
+        // narrowed err to `object & Record<"response", unknown>`, which does not
+        // overlap Error, so a single-step assertion is rejected under `strict`.
+        // TYPE-LEVEL ONLY — assertions erase at compile time, so this is byte-for-
+        // byte the same emitted JS as before, and the vendored kit stays a faithful
+        // copy of core's packages/plugin-ui/src/client.ts in every runtime respect.
+        envelope?.error ?? (err as unknown as Error).message,
         response.status,
         envelope?.traceId ?? '',
         envelope?.errors,

@@ -1,0 +1,36 @@
+{
+  // Typecheck-only config for `npm run typecheck` (tsc --noEmit). The BUILD is
+  // Vite/esbuild and does not read this file, so nothing here can change the
+  // shipped dist/entry.js — this exists purely so BoardRow and the rest of the UI
+  // types actually enforce something.
+  //
+  // `noEmit` is set here as well as on the CLI so an editor's language server
+  // agrees with the gate.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    // "bundler" matches how Vite actually resolves: extensionless relative
+    // imports (./plugin-ui/client) resolve without requiring .js suffixes.
+    "moduleResolution": "bundler",
+    "types": ["vitest/globals"],
+
+    "jsx": "react-jsx",
+    "allowJs": false,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "forceConsistentCasingInFileNames": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    "verbatimModuleSyntax": true,
+
+    "strict": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["ui", "vite.plugin.config.ts"],
+  "exclude": ["node_modules", "dist"]
+}

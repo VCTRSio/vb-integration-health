@@ -91,6 +91,26 @@ it('indexes open episodes by identity key', function () {
     expect($open->keys()->all())->toBe(['["oauth_token_refresh","conn-1"]']);
 });
 
+it('pins the escaping of the identity key, not merely its shape', function () {
+    // The assertion above uses values with NOTHING escapable in them, so it pins
+    // the JSON shape but not the ENCODER FLAGS. json_encode escapes `/` as `\/` by
+    // default; adding JSON_UNESCAPED_SLASHES (or JSON_PRETTY_PRINT, or a swap to a
+    // different encoder) would silently rewrite every persisted sourceId and every
+    // openEpisodes() key while leaving that test green.
+    //
+    // A `/` is not contrived: target_ref is copied unvalidated off integration_runs
+    // and a URL-shaped or path-shaped ref is entirely plausible from a future writer.
+    $ledger = vbIntegrationHealthEscalationLedger();
+    $ledger->openEpisode('webhook_delivery', 'https://example.test/hooks/9', CarbonImmutable::now());
+
+    expect(EscalationLedger::identityKey('webhook_delivery', 'https://example.test/hooks/9'))
+        ->toBe('["webhook_delivery","https:\/\/example.test\/hooks\/9"]')
+        // And the SAME string is what the ledger keys by, so the wire format and
+        // the lookup key cannot drift apart.
+        ->and($ledger->openEpisodes()->keys()->all())
+        ->toBe(['["webhook_delivery","https:\/\/example.test\/hooks\/9"]']);
+});
+
 it('produces distinct identity keys for pairs that a separator would collide', function () {
     // ('oauth|x', 'y') and ('oauth', 'x|y') both flatten to `oauth|x|y` under a
     // `|` join. Nothing validates either column — both are copied straight off

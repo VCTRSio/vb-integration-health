@@ -30,8 +30,16 @@ export const STATE_LABELS: Record<string, string> = {
 // is the COMMON case (a row inside its grace window reads healthy with no
 // duration). An empty string is the honest rendering — "0m" or a dash would read
 // as a measurement that was never taken.
+//
+// Under a minute is a DIFFERENT fact from "no duration", and must not collapse
+// into the same cell. A row can be genuinely overdue by 30 seconds (grace is
+// configurable and may be 0), and Math.floor(30 / 60) is 0 — so the naive minute
+// branch would render '0m' for a real outage: exactly the "measurement that was
+// never taken" reading this function exists to avoid. '<1m' says overdue, but
+// only just.
 export function formatOverdue(seconds: number | null): string {
   if (seconds === null || seconds <= 0) return '';
+  if (seconds < 60) return '<1m';
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
   return `${Math.floor(seconds / 86400)}d`;
