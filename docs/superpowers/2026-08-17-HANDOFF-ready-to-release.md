@@ -141,7 +141,7 @@ A related thinness on rc3: a non-expiring OAuth token arms no cadence, so it sho
    public regardless of plugin `visibility`, since a marketplace release asset must be publicly
    downloadable) and push. **conventions.md singles out this first push as never-skippable
    owner confirmation.**
-5. Tag `v0.1.0`. Release CI signs with `angusfox-ed25519-2026` and produces the digest —
+5. Tag `v0.1.0`. Release CI signs with `vctrs-ed25519-2026` and produces the digest —
    **the publish digest and signature must come from release CI, never a local build.**
 6. Submit to marketplace-repository via `vb-plugin-publish`.
 
@@ -163,3 +163,44 @@ would have failed at runtime rather than review: `apiGet()` arguments reversed; 
 have bundled React and broken the never-imports-React contract; a `try/catch` that poisoned the
 caller's transaction; and a re-break fixture whose 5-minute value sat inside the 600s grace
 window, making the test unpassable.
+
+---
+
+## AMENDMENT — 2026-08-19 (post-review, owner-directed)
+
+Two changes were made to this reviewed branch after the final review, on owner
+instruction, in commit `ad3a325`. The full gate was re-run afterwards and is green.
+
+**1. Publisher identity → VCTRS.** `author` is now `"VCTRS"` and the signing key is
+`vctrs-ed25519-2026` (pubkey `xwrZM4oG+MTlm5a2CVi3DEkE3zl1ctsHGA9j5kDuluw=`) across
+`manifest.json`, `plugin.spec.json`, `marketplace/manifest.json`,
+`.github/workflows/release.yml` and `scripts/test-in-app.sh`. That key was **already**
+present in `marketplace-repository/trusted-keys.json` as publisher "VCTRS" and the local
+`vctrs.pubkey.b64` matches it byte for byte, so **no keyring change is required**.
+sign→verify was round-tripped against the local private key before the swap (rc=0), and
+verified to reject a foreign pubkey (rc=1).
+
+Any earlier reference in this document to Angus Fox or `angusfox-ed25519-2026` has been
+corrected. The release step that read a key file named
+`angusfox-ed25519-2026.privkey.b64` was **broken** — no such file exists; the real file
+is `vctrs.privkey.b64`. That command would have failed as written.
+
+**2. FORCE-RLS recipe standardized across all three sibling plugins.** All tenant
+migrations in vb-departure-debrief, vb-compliance-export and vb-integration-health now
+carry the identical six elements: `ENABLE` + `FORCE ROW LEVEL SECURITY` + a
+`tenant_isolation` policy with explicit `USING` **and** `WITH CHECK` + a
+`pg_has_role`-guarded `OWNER TO postgres` + the `app_user` grant, with RLS applied
+**before** ownership so a failed owner step degrades to "isolated but not postgres-owned"
+rather than fail-open.
+
+Before this pass the three repos each implemented the guardrail differently — one omitted
+`OWNER TO postgres` entirely, one left `WITH CHECK` implicit (Postgres defaults it to
+the `USING` predicate, so this was never a hole), and one used a **bare**
+`ALTER TABLE … OWNER TO postgres` that raises `must be able to SET ROLE "postgres"`
+(SQLSTATE 42501) and aborts the whole install on a managed host (RDS, Cloud SQL) where the
+migrating role is not a member of `postgres`. None of the three individual reviews could
+see this, because each only looked at its own repo.
+
+**Gate re-run after both changes** — `bash scripts/test-in-app.sh`: **61 passed (172 assertions)**;
+`npm run test`: **16 passed**; `npm run build`: clean; `php tools/plugin-lint.php`: clean.
+Core firewall re-verified EMPTY (`vctrbase-php` and `vctrbase-toolbox` both untouched).
