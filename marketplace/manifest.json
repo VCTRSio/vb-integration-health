@@ -3,7 +3,7 @@
   "name": "Integration Health",
   "version": "0.1.0",
   "description": "Shows whether your vendor data feeds are still running. Every integration that reports in gets a row: when it last ran, whether it succeeded, and when it is next due. A feed that goes quiet past its schedule is flagged and raises a task, so silent breakage surfaces here instead of in a support ticket weeks later. Only integrations that have reported at least once and declared a schedule can be monitored.",
-  "author": "Carmelo Santana",
+  "author": "VCTRS",
   "category": "operations",
   "visibility": "marketplace",
   "engines": {
@@ -18,6 +18,6 @@
     "url": "https://github.com/VCTRSio/vb-integration-health/releases/download/v0.1.0/vb-integration-health-0.1.0.zip",
     "digest": "REPLACE-WITH-VALUE-PRINTED-BY-RELEASE-CI",
     "signature": "REPLACE-WITH-VALUE-PRINTED-BY-RELEASE-CI",
-    "keyId": "angusfox-ed25519-2026"
+    "keyId": "vctrs-ed25519-2026"
   }
 }

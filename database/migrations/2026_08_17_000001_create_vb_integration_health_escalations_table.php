@@ -90,7 +90,29 @@ return new class extends Migration
         // Explicit ownership. Guardrail: an extracted plugin's table must be owned by
         // postgres so FORCE RLS cannot be bypassed by a table owner other than the
         // superuser the platform expects. Idempotent.
-        DB::unprepared("ALTER TABLE public.{$t} OWNER TO postgres;");
+        // Reassert `OWNER TO postgres`. Core's baseline schema gives every tenant
+        // table this line so the runtime role (app_user) can never drop the policy
+        // or clear the FORCE flag on a table it owns. On the standard substrate
+        // migrations already run as `postgres`, so this is a no-op reassertion.
+        //
+        // Guarded, because Postgres requires the current role to be a MEMBER of the
+        // target role to reassign ownership; mere existence is not enough. On a
+        // managed host (RDS, Cloud SQL) `postgres` usually EXISTS but the master
+        // user is not a member, so a bare ALTER raises `must be able to SET ROLE
+        // "postgres"` (42501) and would abort the whole install. RLS is applied
+        // FIRST above, so degrading to "isolated but not postgres-owned" is
+        // strictly better than aborting.
+        DB::unprepared(<<<SQL
+            DO \$\$ BEGIN
+              IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'postgres') THEN
+                IF pg_has_role(current_user, 'postgres', 'MEMBER') THEN
+                  EXECUTE 'ALTER TABLE public.{$t} OWNER TO postgres';
+                END IF;
+              END IF;
+            EXCEPTION WHEN insufficient_privilege OR undefined_object THEN
+              NULL;
+            END \$\$;
+        SQL);
 
         // The target_ref default, reasserted. Schema::create sits behind the
         // hasTable guard, so on a host that already owns the table from a pre-fix

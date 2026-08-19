@@ -80,7 +80,7 @@ jobs:
             echo '  "url": "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/vb-integration-health-${{ steps.version.outputs.version }}.zip",'
             echo '  "digest": "${{ steps.sign.outputs.digest }}",'
             echo '  "signature": "${{ steps.sign.outputs.signature }}",'
-            echo '  "keyId": "angusfox-ed25519-2026"'
+            echo '  "keyId": "vctrs-ed25519-2026"'
             echo '}'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

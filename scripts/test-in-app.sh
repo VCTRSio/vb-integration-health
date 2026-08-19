@@ -26,7 +26,7 @@
 # Env overrides:
 #   MAIN   app repo (has the running docker compose stack)   default: ../../vctrbase-php
 #   WT     throwaway app worktree to mount                    default: ../../vctrbase-php-vb-integration-health-test
-#   KEYDIR dir holding angusfox.privkey.b64 / angusfox.pubkey.b64
+#   KEYDIR dir holding vctrs.privkey.b64 / vctrs.pubkey.b64
 #   DB     private test database name                         default: vctrs_test_vb_integration_health
 set -euo pipefail
 
@@ -52,8 +52,8 @@ TARGET="${1:-tests/Feature/Plugins/VbIntegrationHealth}"
 shift || true
 EXTRA_ARGS="$*"
 
-PRIV="$(cat "$KEYDIR/angusfox.privkey.b64")"
-PUB="$(cat "$KEYDIR/angusfox.pubkey.b64")"
+PRIV="$(cat "$KEYDIR/vctrs.privkey.b64")"
+PUB="$(cat "$KEYDIR/vctrs.pubkey.b64")"
 
 # ── Create the throwaway worktree if missing (pinned, NOT floating HEAD) ────────
 # Pinned to $CORE_PIN so a core commit landing mid-development cannot change what
