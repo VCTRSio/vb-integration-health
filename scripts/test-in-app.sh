@@ -40,12 +40,13 @@ DB="${DB:-vctrs_test_vb_integration_health}"
 # implicitly — and see the enforcement block below: this value is CHECKED on
 # every run, not only when the worktree is first created.
 #
-# 63ace1b is the merge that landed IntegrationRunRecorder::latestPerIdentity(),
-# the full-roster read seam this plugin's board reads through. Merged to core
-# master, but NOT deployed — rc3 is live and this seam is post-rc4. Pinning here
-# lets the suite verify the integration locally; shipping the board to production
-# still waits on the owner deploying rc4.
-CORE_PIN="${CORE_PIN:-63ace1b}"
+# 57d0d71 is core's v1.0.0-rc.6 tag — DEPLOYED to production 2026-08-20. rc6
+# carries both gates this plugin waited on: the IntegrationRunRecorder::
+# latestPerIdentity() read seam (merged at 63ace1b, the previous pin), and rc6's
+# A1 change that widened integration_runs.started_at to timestamp(6) and altered
+# which row wins a tie in latestPerIdentity() — behaviour this board consumes
+# directly. Pinning to the deployed SHA is what makes this gate meaningful.
+CORE_PIN="${CORE_PIN:-57d0d71}"
 
 # Optional args: $1 = test path/dir (relative to worktree root), $2… = extra pest flags.
 TARGET="${1:-tests/Feature/Plugins/VbIntegrationHealth}"
