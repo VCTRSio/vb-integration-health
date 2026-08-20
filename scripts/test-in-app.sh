@@ -135,7 +135,7 @@ echo ">> running pest ($TARGET) in worktree ($WT)…"
 # Everything inside the `sh -c "…"` string below is ONE logical line: a
 # backslash-newline inside double quotes is a line continuation and is removed.
 # Do NOT add a `#` comment in there — it would comment out every command after it.
-docker compose run --rm -T \
+docker compose run --rm -T --no-deps \
   -v "$WT:/var/www/html" \
   -v "$MAIN/vendor:/var/www/html/vendor" \
   -v "$PLUGIN:/plugin-src:ro" \
