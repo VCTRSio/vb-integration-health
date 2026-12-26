@@ -110,9 +110,7 @@ Two separate gates:
    `IntegrationRunRecorder::latestPerIdentity()`, merged to core at commit `63ace1b` but
    carried by **no tag at all** — it is post-`v1.0.0-rc.4`, and `v1.0.0-rc.3` is what is
    live. Until the owner deploys a core build containing `63ace1b`, the board and the
-   widget cannot function. The test harness pins core to `63ace1b` (`CORE_PIN` in
-   `scripts/test-in-app.sh`) so the integration is verified locally; shipping it still
-   waits on that deploy.
+   widget cannot function.
 
 2. **Only one writer is armed on rc3.** Three writers record integration runs:
 
@@ -176,7 +174,7 @@ is added without one.
 
 ```bash
 npm install
-bash scripts/test-in-app.sh   # full Pest suite in a throwaway app worktree (pinned core)
+bash scripts/test-in-app.sh   # Pest suite against ../../vctrbase-php
 npm run test                  # Vitest — labels + the ESM mount contract
 npm run build                 # -> dist/entry.js
 php tools/plugin-lint.php     # tenant-RLS + cross-plugin import boundary (fail-closed)
